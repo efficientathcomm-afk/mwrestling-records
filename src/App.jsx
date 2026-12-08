@@ -12,21 +12,16 @@ import {
 } from 'firebase/firestore';
 import {
   Trophy,
-  Medal,
   Calendar,
   Search,
-  Check,
-  UserCheck,
   X,
   Upload,
-  Sparkles,
   Award,
   ArrowRight,
   Home,
   FileText,
   CheckCircle2,
   AlertTriangle,
-  RefreshCw,
   Database,
   Users,
   Flag,
@@ -36,7 +31,9 @@ import {
   BookOpen,
   Cloud,
   CloudOff,
-  Swords
+  Swords,
+  LayoutGrid,
+  ClipboardList
 } from 'lucide-react';
 
 // Safe Lucide icon renderer (prevents React 18 UMD/ESM object-as-child errors)
@@ -71,8 +68,6 @@ const db = getFirestore(app);
 
 const ROSTER_COLLECTION = 'master_roster';
 const COMP_COLLECTION = 'master_competitions';
-const EVENTS_COLLECTION = 'master_events';
-const BOUTS_COLLECTION = 'master_bouts';
 const SEASONS_COLLECTION = 'master_seasons';
 
 const WEIGHT_CLASSES = ['125', '133', '141', '149', '157', '165', '174', '184', '197', '285'];
@@ -83,6 +78,23 @@ const LS_KEYS = {
   roster: 'mwrest_roster_v1',
   comps: 'mwrest_comps_v1'
 };
+
+const DEFAULT_SEASONS = [
+  {
+    seasonId: '2026-27',
+    label: '2026-27',
+    tdPoints: 3,
+    weightClasses: WEIGHT_CLASSES,
+    isActive: true
+  },
+  {
+    seasonId: '2025-26',
+    label: '2025-26',
+    tdPoints: 3,
+    weightClasses: WEIGHT_CLASSES,
+    isActive: false
+  }
+];
 
 function slugifyId(prefix, val) {
   return (
@@ -110,63 +122,65 @@ function generateAliases(fullName) {
   return Array.from(set);
 }
 
-const DEFAULT_SEASONS = [
-  {
-    seasonId: '2026-27',
-    label: '2026-27',
-    tdPoints: 3,
-    weightClasses: WEIGHT_CLASSES,
-    isActive: true
-  },
-  {
-    seasonId: '2025-26',
-    label: '2025-26',
-    tdPoints: 3,
-    weightClasses: WEIGHT_CLASSES,
-    isActive: false
+function withTimeout(promise, ms = 4000) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), ms))
+  ]);
+}
+
+function readLocalJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
   }
-];
+}
 
 // ============================================================================
-// 1. MAIN WRESTLING COMMAND HUB APP (PHASE 1: HUB + MASTER DATA)
+// 1. MAIN WRESTLING COMMAND HUB APP
 // ============================================================================
 export default function App() {
   const [user, setUser] = useState(null);
-  const [cloudStatus, setCloudStatus] = useState('connecting'); // connecting | synced | offline
-  const [loading, setLoading] = useState(true);
+  const [cloudStatus, setCloudStatus] = useState('local'); // synced | local
+  const [cloudNote, setCloudNote] = useState('');
 
-  const [seasons, setSeasons] = useState(DEFAULT_SEASONS);
-  const [activeSeason, setActiveSeason] = useState(DEFAULT_SEASON);
-  const [roster, setRoster] = useState([]);
-  const [competitions, setCompetitions] = useState([]);
+  // Hydrate immediately from local cache so the UI never hangs on load
+  const [seasons, setSeasons] = useState(() => readLocalJson(LS_KEYS.seasons, DEFAULT_SEASONS));
+  const [roster, setRoster] = useState(() => readLocalJson(LS_KEYS.roster, []));
+  const [competitions, setCompetitions] = useState(() => readLocalJson(LS_KEYS.comps, []));
 
-  const [activeTab, setActiveTab] = useState('hub'); // hub | master | ingest | stats | records
+  // Pillar navigation: 'home' (5-pillar landing) | 'master' | 'ingest' | 'boxscores' | 'stats' | 'records'
+  const [activePillar, setActivePillar] = useState('home');
   const [masterSection, setMasterSection] = useState('roster'); // roster | schedule | seasons
+  const [selectedSeason, setSelectedSeason] = useState(DEFAULT_SEASON);
   const [statusBanner, setStatusBanner] = useState('');
 
-  // Auth listener
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser || null);
-    });
-    signInAnonymously(auth).catch((err) => {
-      console.warn('[mwrest] Anonymous auth fallback:', err?.message || err);
-      setCloudStatus('offline');
-    });
-    return () => unsub();
-  }, []);
-
-  // Load Phase 1 data from Firestore with localStorage fallback
+  // Background Auth + Firestore Sync (non-blocking, 4s timeout)
   useEffect(() => {
     let active = true;
+
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      if (active) setUser(currentUser || null);
+    });
+
     (async () => {
-      setLoading(true);
       try {
-        const [seasonSnap, rosterSnap, compSnap] = await Promise.all([
-          getDocs(collection(db, SEASONS_COLLECTION)),
-          getDocs(collection(db, ROSTER_COLLECTION)),
-          getDocs(collection(db, COMP_COLLECTION))
-        ]);
+        await withTimeout(signInAnonymously(auth), 4000);
+      } catch (authErr) {
+        console.warn('[mwrest] Anonymous auth skipped/failed (check Firebase Auth settings):', authErr?.message || authErr);
+      }
+
+      try {
+        const [seasonSnap, rosterSnap, compSnap] = await withTimeout(
+          Promise.all([
+            getDocs(collection(db, SEASONS_COLLECTION)),
+            getDocs(collection(db, ROSTER_COLLECTION)),
+            getDocs(collection(db, COMP_COLLECTION))
+          ]),
+          4500
+        );
 
         if (!active) return;
 
@@ -191,44 +205,40 @@ export default function App() {
         setRoster(loadedRoster);
         setCompetitions(loadedComps);
         setCloudStatus('synced');
+        setCloudNote('');
 
         localStorage.setItem(LS_KEYS.seasons, JSON.stringify(loadedSeasons));
         localStorage.setItem(LS_KEYS.roster, JSON.stringify(loadedRoster));
         localStorage.setItem(LS_KEYS.comps, JSON.stringify(loadedComps));
       } catch (err) {
-        console.warn('[mwrest] Firestore read fallback to localStorage:', err?.message || err);
+        console.warn('[mwrest] Using local cache (Firestore unavailable or rules restricted):', err?.message || err);
         if (!active) return;
-        const lsSeasons = JSON.parse(localStorage.getItem(LS_KEYS.seasons) || 'null') || DEFAULT_SEASONS;
-        const lsRoster = JSON.parse(localStorage.getItem(LS_KEYS.roster) || '[]');
-        const lsComps = JSON.parse(localStorage.getItem(LS_KEYS.comps) || '[]');
-        setSeasons(lsSeasons);
-        setRoster(lsRoster);
-        setCompetitions(lsComps);
-        setCloudStatus('offline');
-      } finally {
-        if (active) setLoading(false);
+        setCloudStatus('local');
+        setCloudNote(err?.message || 'Offline / Rules check');
       }
     })();
+
     return () => {
       active = false;
+      unsub();
     };
   }, []);
 
   const seasonRoster = useMemo(() => {
     return roster
-      .filter((w) => Array.isArray(w.seasons) && w.seasons.includes(activeSeason))
+      .filter((w) => Array.isArray(w.seasons) && w.seasons.includes(selectedSeason))
       .sort(
         (a, b) =>
           Number(a.weight || 999) - Number(b.weight || 999) ||
           String(a.name || '').localeCompare(String(b.name || ''))
       );
-  }, [roster, activeSeason]);
+  }, [roster, selectedSeason]);
 
   const seasonComps = useMemo(() => {
     return competitions
-      .filter((c) => c.seasonId === activeSeason)
+      .filter((c) => c.seasonId === selectedSeason)
       .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-  }, [competitions, activeSeason]);
+  }, [competitions, selectedSeason]);
 
   const dualStats = useMemo(() => {
     const duals = seasonComps.filter((c) => c.eventType === 'dual');
@@ -264,11 +274,11 @@ export default function App() {
     try {
       await setDoc(doc(db, ROSTER_COLLECTION, id), payload, { merge: true });
       setCloudStatus('synced');
-      setStatusBanner(`Saved ${payload.name} to ${ROSTER_COLLECTION}.`);
+      setStatusBanner(`Saved ${payload.name} to Firestore (${ROSTER_COLLECTION}).`);
     } catch (err) {
-      console.warn('[mwrest] Roster write error:', err?.message || err);
-      setCloudStatus('offline');
-      setStatusBanner(`Saved ${payload.name} locally (offline fallback).`);
+      console.warn('[mwrest] Roster write fallback:', err?.message || err);
+      setCloudStatus('local');
+      setStatusBanner(`Saved ${payload.name} locally.`);
     }
   }
 
@@ -295,7 +305,7 @@ export default function App() {
     for (const row of parsed) {
       const id = slugifyId('wrestler', row.name);
       const prev = map.get(id) || {};
-      const seasonsSet = new Set([...(prev.seasons || []), activeSeason]);
+      const seasonsSet = new Set([...(prev.seasons || []), selectedSeason]);
       const updated = {
         ...prev,
         id,
@@ -317,10 +327,10 @@ export default function App() {
     try {
       await batch.commit();
       setCloudStatus('synced');
-      setStatusBanner(`Imported ${parsed.length} wrestlers into ${activeSeason}.`);
+      setStatusBanner(`Imported ${parsed.length} wrestlers into ${selectedSeason}.`);
     } catch (err) {
-      console.warn('[mwrest] Bulk roster write error:', err?.message || err);
-      setCloudStatus('offline');
+      console.warn('[mwrest] Bulk roster write fallback:', err?.message || err);
+      setCloudStatus('local');
       setStatusBanner(`Imported ${parsed.length} wrestlers locally.`);
     }
   }
@@ -332,7 +342,7 @@ export default function App() {
     try {
       await deleteDoc(doc(db, ROSTER_COLLECTION, id));
     } catch (err) {
-      console.warn('[mwrest] Delete roster error:', err?.message || err);
+      console.warn('[mwrest] Delete roster fallback:', err?.message || err);
     }
   }
 
@@ -341,7 +351,7 @@ export default function App() {
     const payload = {
       ...comp,
       id,
-      seasonId: comp.seasonId || activeSeason
+      seasonId: comp.seasonId || selectedSeason
     };
     const next = [...competitions.filter((c) => c.id !== id), payload].sort((a, b) =>
       (a.date || '').localeCompare(b.date || '')
@@ -351,10 +361,10 @@ export default function App() {
     try {
       await setDoc(doc(db, COMP_COLLECTION, id), payload, { merge: true });
       setCloudStatus('synced');
-      setStatusBanner(`Saved event "${payload.name}" to ${COMP_COLLECTION}.`);
+      setStatusBanner(`Saved event "${payload.name}" to Firestore (${COMP_COLLECTION}).`);
     } catch (err) {
-      console.warn('[mwrest] Competition write error:', err?.message || err);
-      setCloudStatus('offline');
+      console.warn('[mwrest] Competition write fallback:', err?.message || err);
+      setCloudStatus('local');
       setStatusBanner(`Saved event "${payload.name}" locally.`);
     }
   }
@@ -366,7 +376,7 @@ export default function App() {
     try {
       await deleteDoc(doc(db, COMP_COLLECTION, id));
     } catch (err) {
-      console.warn('[mwrest] Delete competition error:', err?.message || err);
+      console.warn('[mwrest] Delete competition fallback:', err?.message || err);
     }
   }
 
@@ -390,14 +400,14 @@ export default function App() {
       setCloudStatus('synced');
       setStatusBanner(`Saved season ${payload.label}.`);
     } catch (err) {
-      console.warn('[mwrest] Season write error:', err?.message || err);
-      setCloudStatus('offline');
+      console.warn('[mwrest] Season write fallback:', err?.message || err);
+      setCloudStatus('local');
     }
   }
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
-      {/* DARK CRIMSON COMMAND HUB HEADER */}
+      {/* PRIMARY TOP MAIN BAR (MATCHES SWIM & XCTF SHELL — NO SEASON SELECTOR HERE) */}
       <header className="bg-red-950 text-white border-b-4 border-amber-500 shadow-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -408,77 +418,51 @@ export default function App() {
               {renderLucideIcon(Home, 'h-3.5 w-3.5')}
               Command Hubs
             </a>
-            <div className="h-6 w-px bg-red-800" />
+
+            {activePillar !== 'home' && (
+              <button
+                type="button"
+                onClick={() => setActivePillar('home')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-200 hover:text-white bg-red-900/60 hover:bg-red-900 px-3 py-1.5 rounded-md border border-red-700/70 transition"
+              >
+                {renderLucideIcon(LayoutGrid, 'h-3.5 w-3.5')}
+                Hub Home
+              </button>
+            )}
+
+            <div className="h-6 w-px bg-red-800 hidden sm:block" />
+
             <div className="flex items-center gap-2.5">
               <div className="h-9 w-9 rounded-lg bg-red-900 border border-red-700 flex items-center justify-center text-amber-400">
                 {renderLucideIcon(Swords, 'h-5 w-5')}
               </div>
               <div>
                 <h1 className="text-base sm:text-lg font-extrabold tracking-tight leading-none">
-                  WRESTLING COMMAND HUB
+                  GETTYSBURG WRESTLING COMMAND HUB
                 </h1>
                 <p className="text-xs text-red-200 mt-0.5">
-                  Gettysburg College &bull; mwrest-records
+                  Bullets Athletics &bull; Operations &amp; Statistical Center
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <span
-              className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
+              className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full border ${
                 cloudStatus === 'synced'
-                  ? 'bg-emerald-950/80 text-emerald-300 border-emerald-700'
-                  : 'bg-amber-950/80 text-amber-300 border-amber-700'
+                  ? 'bg-emerald-950/90 text-emerald-300 border-emerald-700'
+                  : 'bg-amber-950/90 text-amber-300 border-amber-700'
               }`}
-              title={user ? `Auth UID: ${user.uid}` : 'Authenticating...'}
+              title={
+                cloudStatus === 'synced'
+                  ? `Connected to mwrest-records${user ? ` (${user.uid.slice(0, 6)})` : ''}`
+                  : `Local Storage Mode (${cloudNote || 'check Firebase Auth/Rules'})`
+              }
             >
               {renderLucideIcon(cloudStatus === 'synced' ? Cloud : CloudOff, 'h-3.5 w-3.5')}
-              {cloudStatus === 'synced' ? 'Firestore Synced' : cloudStatus === 'connecting' ? 'Connecting...' : 'Local Cache'}
+              {cloudStatus === 'synced' ? 'Firestore Synced' : 'Local Mode'}
             </span>
-
-            <select
-              aria-label="Season Selector"
-              value={activeSeason}
-              onChange={(e) => setActiveSeason(e.target.value)}
-              className="bg-red-900 text-white text-xs sm:text-sm font-bold px-3 py-1.5 rounded-md border border-red-700 focus:outline-none focus:ring-2 focus:ring-amber-400"
-            >
-              {seasons.map((s) => (
-                <option key={s.seasonId} value={s.seasonId}>
-                  {s.label} Season
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* NAVIGATION TABS */}
-        <div className="bg-red-900/60 border-t border-red-900">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 flex gap-1 overflow-x-auto">
-            {[
-              { id: 'hub', label: 'Hub Overview', icon: Trophy },
-              { id: 'master', label: 'Master Data (Roster & Schedule)', icon: Database },
-              { id: 'ingest', label: 'Match Ingestion (Phase 2)', icon: Upload },
-              { id: 'stats', label: 'Box Scores & Season Stats (Phase 4)', icon: Layers },
-              { id: 'records', label: 'Record Book & History (Phase 5)', icon: BookOpen }
-            ].map((tab) => {
-              const isSelected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 whitespace-nowrap transition ${
-                    isSelected
-                      ? 'border-amber-400 text-white bg-red-950/60'
-                      : 'border-transparent text-red-200 hover:text-white hover:bg-red-950/30'
-                  }`}
-                >
-                  {renderLucideIcon(tab.icon, 'h-4 w-4')}
-                  {tab.label}
-                </button>
-              );
-            })}
           </div>
         </div>
       </header>
@@ -502,28 +486,26 @@ export default function App() {
         </div>
       )}
 
-      {/* MAIN CONTENT */}
+      {/* MAIN WORKSPACE */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
-        {loading ? (
-          <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500 flex items-center justify-center gap-2">
-            {renderLucideIcon(RefreshCw, 'h-4 w-4 animate-spin')}
-            Loading {activeSeason} Wrestling Command Hub...
-          </div>
-        ) : activeTab === 'hub' ? (
-          <HubOverviewSection
-            activeSeason={activeSeason}
+        {activePillar === 'home' ? (
+          <FivePillarLandingPage
+            seasons={seasons}
+            selectedSeason={selectedSeason}
+            setSelectedSeason={setSelectedSeason}
             seasonRoster={seasonRoster}
             seasonComps={seasonComps}
             dualStats={dualStats}
-            onGoToMaster={(section) => {
-              setMasterSection(section);
-              setActiveTab('master');
+            onOpenPillar={(pillarId, subSection) => {
+              if (subSection) setMasterSection(subSection);
+              setActivePillar(pillarId);
             }}
           />
-        ) : activeTab === 'master' ? (
+        ) : activePillar === 'master' ? (
           <MasterDataSection
-            activeSeason={activeSeason}
             seasons={seasons}
+            selectedSeason={selectedSeason}
+            setSelectedSeason={setSelectedSeason}
             seasonRoster={seasonRoster}
             allRoster={roster}
             seasonComps={seasonComps}
@@ -537,9 +519,10 @@ export default function App() {
             onSaveSeason={persistSeasonItem}
           />
         ) : (
-          <RoadmapStageCard
-            activeTab={activeTab}
-            onReturnMaster={() => setActiveTab('master')}
+          <PillarRoadmapView
+            pillarId={activePillar}
+            onBackHome={() => setActivePillar('home')}
+            onOpenMaster={() => setActivePillar('master')}
           />
         )}
       </main>
@@ -548,197 +531,228 @@ export default function App() {
 }
 
 // ============================================================================
-// 2. HUB OVERVIEW LANDING VIEW
+// 2. FIVE-PILLAR COMMAND HUB LANDING PAGE
 // ============================================================================
-function HubOverviewSection({ activeSeason, seasonRoster, seasonComps, dualStats, onGoToMaster }) {
-  const tourneys = seasonComps.filter((c) => c.eventType === 'tournament');
+function FivePillarLandingPage({
+  seasons,
+  selectedSeason,
+  setSelectedSeason,
+  seasonRoster,
+  seasonComps,
+  dualStats,
+  onOpenPillar
+}) {
   const weightsCovered = WEIGHT_CLASSES.filter((w) =>
     seasonRoster.some((r) => String(r.weight) === w)
   ).length;
-  const importedCount = seasonComps.filter((c) => (c.boutCount || 0) > 0).length;
+  const tourneys = seasonComps.filter((c) => c.eventType === 'tournament');
+
+  const pillars = [
+    {
+      id: 'master',
+      step: 'PILLAR 1 • ACTIVE',
+      title: 'Master Data & Schedule',
+      subtitle: 'Roster, Name Aliases, Dual/Tournament Schedule & Rulesets',
+      description:
+        'Manage the Gettysburg season roster, TrackWrestling/FloWrestling spelling aliases, dual starting weights, and historical rulesets.',
+      icon: Database,
+      status: 'Ready',
+      statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      metric: `${seasonRoster.length} Wrestlers • ${seasonComps.length} Events`,
+      actionLabel: 'Open Master Data'
+    },
+    {
+      id: 'ingest',
+      step: 'PILLAR 2 • PHASE 2–3',
+      title: 'Match & Tournament Ingestion',
+      subtitle: 'FloWrestling CSV + TrackWrestling Print Score Sheet Parser',
+      description:
+        'Import FloWrestling CSV exports for round-by-round tournament boxes and place finishes, then merge TrackWrestling Print Score Sheets for Td3/R2/E1 telemetry.',
+      icon: Upload,
+      status: 'Next Build',
+      statusClass: 'bg-amber-100 text-amber-900 border-amber-300',
+      metric: 'Dual & Tournament Parsers',
+      actionLabel: 'View Ingestion Spec'
+    },
+    {
+      id: 'boxscores',
+      step: 'PILLAR 3 • PHASE 3–4',
+      title: 'Event Box Scores & Recaps',
+      subtitle: '10-Weight Dual Box Scores & Tournament Round Boxes',
+      description:
+        'Generate clean, crisp dual meet box scores and round-by-round tournament brackets ready for gettysburgsports.com and Sidearm Sports.',
+      icon: ClipboardList,
+      status: 'Planned',
+      statusClass: 'bg-slate-100 text-slate-700 border-slate-300',
+      metric: `${dualStats.totalDuals} Duals • ${tourneys.length} Tourneys`,
+      actionLabel: 'View Box Score Spec'
+    },
+    {
+      id: 'stats',
+      step: 'PILLAR 4 • PHASE 4',
+      title: 'Season & Career Compiler',
+      subtitle: 'Team Totals, Individual Splits, Avg Win Time & Fastest Pins',
+      description:
+        'Compile one-step season and career statistical tables with expandable bout-by-bout logs, bonus-point rates, and fastest pin leaderboards.',
+      icon: Layers,
+      status: 'Planned',
+      statusClass: 'bg-slate-100 text-slate-700 border-slate-300',
+      metric: 'Single-Pipeline Rollups',
+      actionLabel: 'View Compiler Spec'
+    },
+    {
+      id: 'records',
+      step: 'PILLAR 5 • PHASE 5',
+      title: 'Record Book & Bout History',
+      subtitle: 'All-Time Leaderboards & Weight-Class Filterable History',
+      description:
+        'Explore complete bout-by-bout athlete histories, career win streaks, and all-time school records filterable by weight class and era.',
+      icon: BookOpen,
+      status: 'Planned',
+      statusClass: 'bg-slate-100 text-slate-700 border-slate-300',
+      metric: '125–285 + Historical Weights',
+      actionLabel: 'View Record Book Spec'
+    }
+  ];
 
   return (
     <div className="space-y-6">
-      {/* KPI CARDS */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Dual Record ({activeSeason})
+      {/* SEASON SNAPSHOT BAR (SEASON SELECTOR LIVES HERE, NOT IN TOP MAIN BAR) */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-6">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Active Season View
+            </div>
+            <select
+              aria-label="Select Season"
+              value={selectedSeason}
+              onChange={(e) => setSelectedSeason(e.target.value)}
+              className="mt-1 bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-sm font-extrabold text-red-950 focus:outline-none focus:ring-2 focus:ring-red-800"
+            >
+              {seasons.map((s) => (
+                <option key={s.seasonId} value={s.seasonId}>
+                  {s.label} Season
+                </option>
+              ))}
+            </select>
           </div>
-          <div className="text-3xl font-black text-red-900 mt-1">
-            {dualStats.w}-{dualStats.l}
+
+          <div className="h-9 w-px bg-slate-200 hidden sm:block" />
+
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Dual Record
+            </div>
+            <div className="text-xl font-black text-red-900">
+              {dualStats.w}-{dualStats.l}{' '}
+              <span className="text-xs font-semibold text-slate-500">
+                (CC {dualStats.ccW}-{dualStats.ccL})
+              </span>
+            </div>
           </div>
-          <div className="text-xs text-slate-600 mt-1">
-            Centennial: {dualStats.ccW}-{dualStats.ccL} &bull; {dualStats.totalDuals} duals
+
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Roster Coverage
+            </div>
+            <div className="text-xl font-black text-slate-900">
+              {seasonRoster.length}{' '}
+              <span className="text-xs font-semibold text-slate-500">
+                ({weightsCovered}/10 weights)
+              </span>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Scheduled Events
+            </div>
+            <div className="text-xl font-black text-slate-900">
+              {seasonComps.length}{' '}
+              <span className="text-xs font-semibold text-slate-500">
+                ({dualStats.totalDuals}D / {tourneys.length}T)
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Active Roster
-          </div>
-          <div className="text-3xl font-black text-red-900 mt-1">{seasonRoster.length}</div>
-          <div className="text-xs text-slate-600 mt-1">
-            {weightsCovered} / 10 weight classes staffed
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Scheduled Events
-          </div>
-          <div className="text-3xl font-black text-red-900 mt-1">{seasonComps.length}</div>
-          <div className="text-xs text-slate-600 mt-1">
-            {dualStats.totalDuals} Duals &bull; {tourneys.length} Tournaments
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Events With Bouts
-          </div>
-          <div className="text-3xl font-black text-red-900 mt-1">
-            {importedCount} / {seasonComps.length}
-          </div>
-          <div className="text-xs text-slate-600 mt-1">
-            Phase 1 Master Data ready for Phase 2 CSV/Score Sheet
-          </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenPillar('master', 'roster')}
+            className="inline-flex items-center gap-1.5 bg-red-900 hover:bg-red-800 text-white text-xs font-bold px-3.5 py-2 rounded-md transition"
+          >
+            {renderLucideIcon(Users, 'h-3.5 w-3.5')}
+            Manage Roster
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenPillar('master', 'schedule')}
+            className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3.5 py-2 rounded-md transition"
+          >
+            {renderLucideIcon(Calendar, 'h-3.5 w-3.5')}
+            Manage Schedule
+          </button>
         </div>
       </div>
 
-      {/* PHASE 1 QUICK LAUNCHERS + SCHEDULE SNAPSHOT */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-red-900 flex items-center gap-2">
-            {renderLucideIcon(Sparkles, 'h-4 w-4 text-amber-600')}
-            Phase 1 Master Data Setup
-          </h2>
-
-          <button
-            type="button"
-            onClick={() => onGoToMaster('roster')}
-            className="w-full text-left p-3.5 rounded-lg border border-slate-200 hover:border-red-800 hover:bg-red-50/40 transition flex items-center justify-between group"
+      {/* 5-PILLAR CARD GRID */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        {pillars.map((p) => (
+          <div
+            key={p.id}
+            onClick={() => onOpenPillar(p.id)}
+            className="bg-white rounded-xl border border-slate-200 hover:border-red-800 shadow-sm hover:shadow-md transition cursor-pointer flex flex-col justify-between overflow-hidden group"
           >
             <div>
-              <div className="font-bold text-sm text-slate-900">
-                1. Season Roster &amp; Name Aliases
+              <div className="bg-red-950 text-white px-5 py-3.5 border-b-2 border-amber-500 flex items-center justify-between">
+                <span className="text-[11px] font-extrabold tracking-wider text-amber-300">
+                  {p.step}
+                </span>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${p.statusClass}`}>
+                  {p.status}
+                </span>
               </div>
-              <div className="text-xs text-slate-600 mt-0.5">
-                Add wrestlers, primary weights, class years, and Flo/Track aliases
+
+              <div className="p-5 space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="h-9 w-9 rounded-lg bg-red-50 border border-red-200 text-red-900 flex items-center justify-center shrink-0">
+                    {renderLucideIcon(p.icon, 'h-5 w-5')}
+                  </div>
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900 group-hover:text-red-900 transition">
+                      {p.title}
+                    </h2>
+                    <p className="text-xs font-semibold text-slate-500">{p.subtitle}</p>
+                  </div>
+                </div>
+
+                <p className="text-xs text-slate-600 leading-relaxed pt-1">{p.description}</p>
               </div>
             </div>
-            {renderLucideIcon(ArrowRight, 'h-4 w-4 text-slate-400 group-hover:text-red-900')}
-          </button>
 
-          <button
-            type="button"
-            onClick={() => onGoToMaster('schedule')}
-            className="w-full text-left p-3.5 rounded-lg border border-slate-200 hover:border-red-800 hover:bg-red-50/40 transition flex items-center justify-between group"
-          >
-            <div>
-              <div className="font-bold text-sm text-slate-900">
-                2. {activeSeason} Dual &amp; Tournament Schedule
-              </div>
-              <div className="text-xs text-slate-600 mt-0.5">
-                Configure dates, sites, Centennial duals, and starting weights
-              </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-600">{p.metric}</span>
+              <span className="inline-flex items-center gap-1 text-xs font-extrabold text-red-900 group-hover:translate-x-0.5 transition">
+                {p.actionLabel}
+                {renderLucideIcon(ArrowRight, 'h-3.5 w-3.5')}
+              </span>
             </div>
-            {renderLucideIcon(ArrowRight, 'h-4 w-4 text-slate-400 group-hover:text-red-900')}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onGoToMaster('seasons')}
-            className="w-full text-left p-3.5 rounded-lg border border-slate-200 hover:border-red-800 hover:bg-red-50/40 transition flex items-center justify-between group"
-          >
-            <div>
-              <div className="font-bold text-sm text-slate-900">
-                3. Seasons &amp; Scoring Rulesets
-              </div>
-              <div className="text-xs text-slate-600 mt-0.5">
-                Set 3-point vs. 2-point takedown seasons for career rollups
-              </div>
-            </div>
-            {renderLucideIcon(ArrowRight, 'h-4 w-4 text-slate-400 group-hover:text-red-900')}
-          </button>
-        </div>
-
-        <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-red-900 flex items-center gap-2">
-              {renderLucideIcon(Calendar, 'h-4 w-4 text-red-800')}
-              {activeSeason} Schedule ({seasonComps.length})
-            </h2>
-            <button
-              type="button"
-              onClick={() => onGoToMaster('schedule')}
-              className="inline-flex items-center gap-1 text-xs font-bold bg-red-900 text-white px-3 py-1.5 rounded-md hover:bg-red-800 transition"
-            >
-              {renderLucideIcon(Plus, 'h-3.5 w-3.5')}
-              Add Event
-            </button>
           </div>
-
-          {seasonComps.length === 0 ? (
-            <div className="border border-dashed border-slate-300 rounded-lg p-6 text-center text-sm text-slate-500">
-              No events on the {activeSeason} schedule yet. Click <strong>Add Event</strong> to add duals and tournaments.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 text-left text-xs uppercase text-slate-500">
-                    <th className="py-2 pr-3">Date</th>
-                    <th className="py-2 px-3">Event / Opponent</th>
-                    <th className="py-2 px-3 text-center">Format</th>
-                    <th className="py-2 pl-3 text-right">Result</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {seasonComps.map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 pr-3 text-xs text-slate-600 whitespace-nowrap">
-                        {c.date || 'TBD'}
-                      </td>
-                      <td className="py-2.5 px-3 font-semibold text-slate-900">
-                        {c.name}
-                        {c.isConference && (
-                          <span className="ml-2 text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
-                            CC
-                          </span>
-                        )}
-                        {c.isPostseason && (
-                          <span className="ml-1.5 text-[10px] font-bold bg-red-100 text-red-900 px-1.5 py-0.5 rounded">
-                            POST
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-center text-xs text-slate-600">
-                        {c.eventType === 'dual' ? 'Dual' : 'Tournament'}
-                      </td>
-                      <td className="py-2.5 pl-3 text-right text-xs font-bold text-slate-800 whitespace-nowrap">
-                        {c.eventType === 'dual' && c.teamScoreUs != null && c.teamScoreUs !== ''
-                          ? `${Number(c.teamScoreUs) > Number(c.teamScoreOpp) ? 'W' : 'L'}, ${c.teamScoreUs}-${c.teamScoreOpp}`
-                          : c.tournamentFinish || '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        ))}
       </div>
     </div>
   );
 }
 
 // ============================================================================
-// 3. MASTER DATA SECTION (ROSTER, SCHEDULE, SEASONS)
+// 3. PILLAR 1: MASTER DATA SECTION (ROSTER, SCHEDULE, SEASONS)
 // ============================================================================
 function MasterDataSection({
-  activeSeason,
   seasons,
+  selectedSeason,
+  setSelectedSeason,
   seasonRoster,
   allRoster,
   seasonComps,
@@ -786,7 +800,7 @@ function MasterDataSection({
     e.preventDefault();
     if (!name.trim()) return;
     const existing = allRoster.find((r) => r.id === slugifyId('wrestler', name));
-    const mergedSeasons = Array.from(new Set([...(existing?.seasons || []), activeSeason]));
+    const mergedSeasons = Array.from(new Set([...(existing?.seasons || []), selectedSeason]));
     const extraAliases = aliasesInput
       .split(',')
       .map((s) => s.trim())
@@ -810,7 +824,7 @@ function MasterDataSection({
     e.preventDefault();
     if (!compName.trim()) return;
     await onSaveComp({
-      seasonId: activeSeason,
+      seasonId: selectedSeason,
       date: compDate,
       name: compName.trim(),
       eventType,
@@ -839,27 +853,44 @@ function MasterDataSection({
 
   return (
     <div className="space-y-5">
-      {/* SUB-TABS */}
-      <div className="flex flex-wrap gap-2">
-        {[
-          { id: 'roster', label: `Season Roster (${seasonRoster.length})`, icon: Users },
-          { id: 'schedule', label: `Schedule & Events (${seasonComps.length})`, icon: Calendar },
-          { id: 'seasons', label: `Seasons & Rulesets (${seasons.length})`, icon: Flag }
-        ].map((sub) => (
-          <button
-            key={sub.id}
-            type="button"
-            onClick={() => setMasterSection(sub.id)}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold border transition ${
-              masterSection === sub.id
-                ? 'bg-red-900 text-white border-red-900'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-            }`}
+      {/* PILLAR TOOLBAR WITH SEASON SELECTOR + SUB-TABS */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: 'roster', label: `Season Roster (${seasonRoster.length})`, icon: Users },
+            { id: 'schedule', label: `Schedule & Events (${seasonComps.length})`, icon: Calendar },
+            { id: 'seasons', label: `Seasons & Rulesets (${seasons.length})`, icon: Flag }
+          ].map((sub) => (
+            <button
+              key={sub.id}
+              type="button"
+              onClick={() => setMasterSection(sub.id)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold border transition ${
+                masterSection === sub.id
+                  ? 'bg-red-900 text-white border-red-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              {renderLucideIcon(sub.icon, 'h-4 w-4')}
+              {sub.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold uppercase text-slate-500">Season:</span>
+          <select
+            value={selectedSeason}
+            onChange={(e) => setSelectedSeason(e.target.value)}
+            className="bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-xs sm:text-sm font-bold text-red-950"
           >
-            {renderLucideIcon(sub.icon, 'h-4 w-4')}
-            {sub.label}
-          </button>
-        ))}
+            {seasons.map((s) => (
+              <option key={s.seasonId} value={s.seasonId}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* ROSTER SUB-SECTION */}
@@ -871,7 +902,7 @@ function MasterDataSection({
               className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
             >
               <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-                Add / Update Wrestler ({activeSeason})
+                Add / Update Wrestler ({selectedSeason})
               </h2>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
@@ -943,7 +974,7 @@ function MasterDataSection({
                 type="submit"
                 className="w-full bg-red-900 hover:bg-red-800 text-white font-bold text-sm py-2.5 rounded-md transition"
               >
-                Save to {activeSeason} Roster
+                Save to {selectedSeason} Roster
               </button>
             </form>
 
@@ -969,7 +1000,7 @@ function MasterDataSection({
                 }}
                 className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2 rounded-md transition"
               >
-                Bulk Import to {activeSeason}
+                Bulk Import to {selectedSeason}
               </button>
             </div>
           </div>
@@ -978,7 +1009,7 @@ function MasterDataSection({
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
                 <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-                  {activeSeason} Roster ({filteredRoster.length})
+                  {selectedSeason} Roster ({filteredRoster.length})
                 </h2>
                 <p className="text-xs text-slate-500">
                   Career Athletes in Database: {allRoster.length}
@@ -1014,7 +1045,7 @@ function MasterDataSection({
                   {filteredRoster.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center text-slate-500 text-xs">
-                        No wrestlers match for {activeSeason}.
+                        No wrestlers added for {selectedSeason} yet.
                       </td>
                     </tr>
                   ) : (
@@ -1061,7 +1092,7 @@ function MasterDataSection({
             className="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
           >
             <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-              Add Event ({activeSeason})
+              Add Event ({selectedSeason})
             </h2>
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1165,13 +1196,13 @@ function MasterDataSection({
               type="submit"
               className="w-full bg-red-900 hover:bg-red-800 text-white font-bold text-sm py-2.5 rounded-md transition"
             >
-              Add Event to {activeSeason}
+              Add Event to {selectedSeason}
             </button>
           </form>
 
           <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
             <h2 className="text-sm font-bold uppercase tracking-wider text-red-900 mb-4">
-              {activeSeason} Schedule ({seasonComps.length} Events)
+              {selectedSeason} Schedule ({seasonComps.length} Events)
             </h2>
 
             <div className="overflow-x-auto">
@@ -1190,7 +1221,7 @@ function MasterDataSection({
                   {seasonComps.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center text-slate-500 text-xs">
-                        No scheduled events for {activeSeason} yet.
+                        No scheduled events for {selectedSeason} yet.
                       </td>
                     </tr>
                   ) : (
@@ -1316,38 +1347,51 @@ function MasterDataSection({
 }
 
 // ============================================================================
-// 4. ROADMAP STAGE PLACEHOLDER (PHASES 2, 4, 5)
+// 4. ROADMAP PILLAR VIEW (PHASES 2–5)
 // ============================================================================
-function RoadmapStageCard({ activeTab, onReturnMaster }) {
-  const stageInfo = {
+function PillarRoadmapView({ pillarId, onBackHome, onOpenMaster }) {
+  const specs = {
     ingest: {
-      title: 'Phase 2: FloWrestling CSV + TrackWrestling Score Sheet Ingestion',
-      desc: 'Parses FloWrestling tournament CSVs for round-by-round bracket boxes and place finishes, then merges TrackWrestling Print Score Sheet scoring actions (Td3, R2, E1, N2/3/4) into master_bouts.'
+      title: 'Pillar 2: Match & Tournament Ingestion (Phase 2–3)',
+      desc: 'Parses FloWrestling tournament CSV exports for round-by-round bracket results and place finishes, then merges TrackWrestling Print Score Sheet scoring telemetry (Td3, R2, E1, N2/3/4) into master_bouts.'
+    },
+    boxscores: {
+      title: 'Pillar 3: Event Box Scores & Recaps (Phase 3–4)',
+      desc: 'Generates 10-weight dual meet box scores and tournament round boxes ready to export as Sidearm Sports HTML.'
     },
     stats: {
-      title: 'Phase 4: Event Box Scores & Season Statistics Compiler',
-      desc: 'Compiles dual box scores, tournament summaries, season totals, average win duration, and fastest pins from master_bouts.'
+      title: 'Pillar 4: Season & Career Compiler (Phase 4)',
+      desc: 'Rolls up all bouts into team event summaries, individual wrestler season totals, expandable bout logs, average win duration, and fastest pins.'
     },
     records: {
-      title: 'Phase 5: Bout-by-Bout History & Full Record Book',
-      desc: 'Filterable career and season record book by weight class, match type, and era with wrestler bout logs.'
+      title: 'Pillar 5: Record Book & Bout History (Phase 5)',
+      desc: 'Provides career and season leaderboards filterable by weight class and era, plus individual wrestler career bout logs.'
     }
-  }[activeTab] || { title: 'Command Hub Module', desc: '' };
+  }[pillarId] || { title: 'Command Hub Pillar', desc: '' };
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-4">
-      <div className="flex items-center gap-2 text-red-900 font-bold text-base">
+      <div className="flex items-center gap-2 text-red-900 font-extrabold text-base">
         {renderLucideIcon(AlertTriangle, 'h-5 w-5 text-amber-600')}
-        {stageInfo.title}
+        {specs.title}
       </div>
-      <p className="text-sm text-slate-600">{stageInfo.desc}</p>
-      <button
-        type="button"
-        onClick={onReturnMaster}
-        className="inline-flex items-center gap-1.5 bg-red-900 hover:bg-red-800 text-white text-xs font-bold px-4 py-2 rounded-md transition"
-      >
-        Complete Phase 1 Master Data First
-      </button>
+      <p className="text-sm text-slate-600 leading-relaxed">{specs.desc}</p>
+      <div className="flex flex-wrap gap-2.5 pt-1">
+        <button
+          type="button"
+          onClick={onOpenMaster}
+          className="inline-flex items-center gap-1.5 bg-red-900 hover:bg-red-800 text-white text-xs font-bold px-4 py-2 rounded-md transition"
+        >
+          Open Master Data (Pillar 1)
+        </button>
+        <button
+          type="button"
+          onClick={onBackHome}
+          className="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold px-4 py-2 rounded-md transition"
+        >
+          &larr; Back to 5-Pillar Hub
+        </button>
+      </div>
     </div>
   );
 }
