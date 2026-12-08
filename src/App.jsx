@@ -1,3 +1,6 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { initializeApp, getApps } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -9,13 +12,6 @@ import {
   where,
   serverTimestamp,
 } from "firebase/firestore";
-import { db, isFirebaseConfigured } from "../firebase";
-
-// Import the functions you need from the SDKs you need
-import { initializeApp } from "firebase/app";
-import { getAnalytics } from "firebase/analytics";
-// TODO: Add SDKs for Firebase products that you want to use
-// https://firebase.google.com/docs/web/setup#available-libraries
 
 // Your web app's Firebase configuration
 // For Firebase JS SDK v7.20.0 and later, measurementId is optional
@@ -29,14 +25,9 @@ const firebaseConfig = {
   measurementId: "G-HGE2PMXP7X"
 };
 
-// Initialize Firebase
-const app = initializeApp(firebaseConfig);
-const analytics = getAnalytics(app);
-
-const hasConfig = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
-const app = hasConfig ? initializeApp(firebaseConfig) : null;
-export const db = app ? getFirestore(app) : null;
-export const isFirebaseConfigured = hasConfig;
+const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
+const auth = getAuth(app);
+const db = getFirestore(app);
 
 const LOCAL_KEYS = {
   seasons: "wcc_seasons_v1",
