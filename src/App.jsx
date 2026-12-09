@@ -5232,16 +5232,39 @@ function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
   // Complete Career Bout History for selected athlete
   const allAthleteOptions = useMemo(() => {
     const map = new Map();
+    const isIgnoredName = (n) => {
+      const lower = String(n || '').trim().toLowerCase();
+      return !lower || lower === 'forfeit' || lower === 'for.' || lower === 'unknown' || lower === 'bye';
+    };
+
     for (const r of allRoster) {
-      map.set(r.id, { id: r.id, name: r.name, weight: r.weight || '' });
+      if (isIgnoredName(r.name)) continue;
+      const split = splitFirstLastName(r.name);
+      map.set(r.id, {
+        id: r.id,
+        name: r.name,
+        lastName: (r.lastName || split.lastName || r.name).toLowerCase(),
+        firstName: (r.firstName || split.firstName || '').toLowerCase()
+      });
     }
+
     for (const b of allBouts) {
+      if (isIgnoredName(b.wrestlerName)) continue;
       const id = b.athleteId || slugifyId('wrestler', b.wrestlerName);
       if (!map.has(id)) {
-        map.set(id, { id, name: b.wrestlerName || 'Unknown', weight: b.weight || '' });
+        const split = splitFirstLastName(b.wrestlerName);
+        map.set(id, {
+          id,
+          name: b.wrestlerName,
+          lastName: (split.lastName || b.wrestlerName).toLowerCase(),
+          firstName: (split.firstName || '').toLowerCase()
+        });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+    return Array.from(map.values()).sort(
+      (a, b) => a.lastName.localeCompare(b.lastName) || a.firstName.localeCompare(b.firstName)
+    );
   }, [allRoster, allBouts]);
 
   const activeAthleteId = selectedAthleteId || allAthleteOptions[0]?.id || '';
@@ -5619,7 +5642,7 @@ function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
                 >
                   {allAthleteOptions.map((opt) => (
                     <option key={opt.id} value={opt.id}>
-                      {opt.name} {opt.weight ? `(${opt.weight} lbs)` : ''}
+                      {opt.name}
                     </option>
                   ))}
                 </select>
