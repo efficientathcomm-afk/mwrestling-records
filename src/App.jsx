@@ -7265,12 +7265,22 @@ function MasterDataSection({
                           }}
                           className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
                         >
-                          <option value="">Create New Series ({row.canonicalTitle})</option>
-                          {eventSeries.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              Link to: {s.title}
-                            </option>
-                          ))}
+                          <option value="">
+                            Create New Series: {row.canonicalTitle || row.name}
+                          </option>
+                          {eventSeries.map((s) => {
+                            const displayTitle =
+                              s.title ||
+                              (Array.isArray(s.aliases) && s.aliases[0]) ||
+                              String(s.id || '')
+                                .replace(/^series_/, '')
+                                .replace(/_/g, ' ');
+                            return (
+                              <option key={s.id} value={s.id}>
+                                Link to: {displayTitle}
+                              </option>
+                            );
+                          })}
                         </select>
                       </td>
                     </tr>
