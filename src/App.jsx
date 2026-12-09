@@ -310,6 +310,21 @@ function parseTimeToSec(timeStr) {
   return Number(m[1]) * 60 + Number(m[2]);
 }
 
+function formatDisplayDateMDY(dateStr) {
+  const s = String(dateStr || '').trim();
+  if (!s) return '';
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) {
+    return `${Number(iso[2])}/${Number(iso[3])}/${iso[1]}`;
+  }
+  const slash = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (slash) {
+    const yy = slash[3].length === 2 ? `20${slash[3]}` : slash[3];
+    return `${Number(slash[1])}/${Number(slash[2])}/${yy}`;
+  }
+  return s;
+}
+
 function getPlaceBadgeClass(placeStr) {
   const p = String(placeStr || '').toLowerCase();
   if (p.startsWith('1st')) return 'bg-amber-400 text-amber-950 border border-amber-500';
@@ -2858,28 +2873,35 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
       runUs += Number(b.teamPtsFor || 0);
       runOpp += Number(b.teamPtsAgainst || 0);
       const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      const isForfeit = String(b.method || '').toUpperCase() === 'FOR';
       const summaryLine =
         b.result === 'W'
           ? `<strong>${escapeHtml(b.wrestlerName)}</strong> (GC) over ${escapeHtml(
               b.opponentName
-            )}`
-          : `<strong>${escapeHtml(b.opponentName)}</strong> over ${escapeHtml(
-              b.wrestlerName
-            )} (GC)`;
+            )} (${escapeHtml(oppCode)})`
+          : `<strong>${escapeHtml(b.opponentName)}</strong> (${escapeHtml(
+              oppCode
+            )}) over ${escapeHtml(b.wrestlerName)} (GC)`;
 
       const leftRun = gettIsHome ? runOpp : runUs;
       const rightRun = gettIsHome ? runUs : runOpp;
 
       return `<tr style="background:${rowBg};border-bottom:1px solid #e2e8f0;">
+      <td style="padding:7px 6px 7px 10px;width:24px;text-align:center;color:#002F6C;font-size:11px;">${
+        isForfeit ? '' : '&#9662;'
+      }</td>
       <td style="padding:7px 10px;font-weight:800;color:#002F6C;white-space:nowrap;">${escapeHtml(
         b.weight
       )}</td>
       <td style="padding:7px 10px;color:#0f172a;">
-        <div>${summaryLine}</div>
-        <details style="margin-top:4px;">
-          <summary style="cursor:pointer;font-size:11px;font-weight:700;color:#002F6C;">Period-by-Period Scoresheet</summary>
-          <div style="margin-top:5px;">${renderPeriodSubtable(b)}</div>
-        </details>
+        ${
+          isForfeit
+            ? `<div>${summaryLine}</div>`
+            : `<details>
+          <summary style="cursor:pointer;list-style:none;">${summaryLine}</summary>
+          <div style="margin-top:6px;">${renderPeriodSubtable(b)}</div>
+        </details>`
+        }
       </td>
       <td style="padding:7px 10px;font-family:monospace;font-weight:700;color:#002F6C;white-space:nowrap;">${escapeHtml(
         b.scoreDetail
@@ -2895,27 +2917,38 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
       ? `<table style="width:100%;border-collapse:collapse;margin-top:14px;font-family:Arial,sans-serif;font-size:13px;border:1px solid #cbd5e1;">
   <thead>
     <tr style="background:#1e293b;color:#ffffff;">
-      <th colspan="3" style="padding:8px 12px;text-align:left;font-size:13px;font-weight:800;">Extra / Exhibition Matches</th>
+      <th colspan="4" style="padding:8px 12px;text-align:left;font-size:13px;font-weight:800;">Extra / Exhibition Matches</th>
     </tr>
   </thead>
   <tbody>
 ${exhibition
   .map((b, idx) => {
     const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+    const isForfeit = String(b.method || '').toUpperCase() === 'FOR';
     const summaryLine =
       b.result === 'W'
-        ? `<strong>${escapeHtml(b.wrestlerName)}</strong> (GC) over ${escapeHtml(b.opponentName)}`
-        : `<strong>${escapeHtml(b.opponentName)}</strong> over ${escapeHtml(b.wrestlerName)} (GC)`;
+        ? `<strong>${escapeHtml(b.wrestlerName)}</strong> (GC) over ${escapeHtml(
+            b.opponentName
+          )} (${escapeHtml(oppCode)})`
+        : `<strong>${escapeHtml(b.opponentName)}</strong> (${escapeHtml(
+            oppCode
+          )}) over ${escapeHtml(b.wrestlerName)} (GC)`;
     return `<tr style="background:${rowBg};border-bottom:1px solid #e2e8f0;">
+      <td style="padding:7px 6px 7px 10px;width:24px;text-align:center;color:#92400e;font-size:11px;">${
+        isForfeit ? '' : '&#9662;'
+      }</td>
       <td style="padding:7px 10px;font-weight:800;color:#92400e;width:64px;">*${escapeHtml(
         b.weight
       )}</td>
       <td style="padding:7px 10px;color:#0f172a;">
-        <div>${summaryLine}</div>
-        <details style="margin-top:4px;">
-          <summary style="cursor:pointer;font-size:11px;font-weight:700;color:#002F6C;">Period-by-Period Scoresheet</summary>
-          <div style="margin-top:5px;">${renderPeriodSubtable(b)}</div>
-        </details>
+        ${
+          isForfeit
+            ? `<div>${summaryLine}</div>`
+            : `<details>
+          <summary style="cursor:pointer;list-style:none;">${summaryLine}</summary>
+          <div style="margin-top:6px;">${renderPeriodSubtable(b)}</div>
+        </details>`
+        }
       </td>
       <td style="padding:7px 10px;font-family:monospace;font-weight:700;color:#002F6C;width:130px;">${escapeHtml(
         b.scoreDetail
@@ -2930,14 +2963,14 @@ ${exhibition
   const gettLogoHtml = brandCfg.gettLogo
     ? `<img src="${escapeHtml(
         brandCfg.gettLogo
-      )}" alt="Gettysburg" style="height:28px;width:28px;object-fit:contain;vertical-align:middle;margin-right:8px;" />`
+      )}" alt="Gettysburg" style="height:46px;width:46px;object-fit:contain;display:block;margin:0 auto 6px auto;" />`
     : '';
   const oppLogoHtml = brandCfg.oppLogo
     ? `<img src="${escapeHtml(
         brandCfg.oppLogo
       )}" alt="${escapeHtml(
         oppName
-      )}" style="height:28px;width:28px;object-fit:contain;vertical-align:middle;margin-right:8px;" />`
+      )}" style="height:46px;width:46px;object-fit:contain;display:block;margin:0 auto 6px auto;" />`
     : '';
 
   const leftTeam = gettIsHome
@@ -2947,46 +2980,57 @@ ${exhibition
     ? { name: 'Gettysburg', code: 'GC', score: usScore, logoHtml: gettLogoHtml, color: '#002F6C' }
     : { name: oppName, code: oppCode, score: oppScore, logoHtml: oppLogoHtml, color: '#334155' };
 
-  const metaLine = [comp.date, comp.venue].filter(Boolean).join(' • ');
+  const gcVarsityWins = varsity.filter((b) => b.result === 'W').length;
+  const gcVarsityLosses = varsity.filter((b) => b.result === 'L').length;
+  const gcBonusWins = varsity.filter(
+    (b) => b.result === 'W' && ['FALL', 'TF', 'MD'].includes(String(b.method || '').toUpperCase())
+  ).length;
+  const gcTdTotal = varsity.reduce((acc, b) => acc + Number(b.td || 0), 0);
+  const gcRevTotal = varsity.reduce((acc, b) => acc + Number(b.rv || 0), 0);
+  const gcEscTotal = varsity.reduce((acc, b) => acc + Number(b.esc || 0), 0);
+  const gcNfTotal = varsity.reduce((acc, b) => acc + Number(b.nf || 0), 0);
+
+  const formattedDate = formatDisplayDateMDY(comp.date);
+  const metaLine = [formattedDate, comp.venue].filter(Boolean).join(' • ');
 
   return `<div style="font-family:Arial,sans-serif;max-width:860px;">
   ${
     metaLine
-      ? `<div style="margin-bottom:8px;font-size:13px;font-weight:700;color:#334155;">${escapeHtml(
+      ? `<div style="margin-bottom:10px;padding:9px 14px;background:#f1f5f9;border:1px solid #cbd5e1;border-left:4px solid #002F6C;border-radius:6px;font-size:15px;font-weight:800;color:#0f172a;">${escapeHtml(
           metaLine
         )}</div>`
       : ''
   }
-  <table style="width:100%;border-collapse:collapse;margin-bottom:12px;border:1px solid #cbd5e1;font-size:14px;">
+  <table style="width:100%;border-collapse:collapse;margin-bottom:12px;border:1px solid #cbd5e1;background:#ffffff;">
     <tbody>
       <tr>
-        <td style="width:50%;padding:10px 14px;border-right:1px solid #cbd5e1;background:#ffffff;">
-          <table style="width:100%;border-collapse:collapse;">
-            <tr>
-              <td style="font-weight:800;color:#0f172a;">${leftTeam.logoHtml}${escapeHtml(
-    leftTeam.name
-  )} <span style="display:block;font-size:11px;font-weight:600;color:#64748b;">${escapeHtml(
+        <td style="width:32%;padding:14px 12px;text-align:center;border-right:1px solid #e2e8f0;vertical-align:middle;">
+          ${leftTeam.logoHtml}
+          <div style="font-size:15px;font-weight:800;color:#0f172a;">${escapeHtml(
+            leftTeam.name
+          )} <span style="font-size:11px;font-weight:700;color:#64748b;">(${escapeHtml(
     leftTeam.code
-  )}</span></td>
-              <td style="text-align:right;font-size:20px;font-weight:900;color:${
-                leftTeam.color
-              };">${leftTeam.score}</td>
-            </tr>
-          </table>
+  )})</span></div>
+          <div style="font-size:28px;font-weight:900;line-height:1.1;margin-top:4px;color:${
+            leftTeam.color
+          };">${leftTeam.score}</div>
         </td>
-        <td style="width:50%;padding:10px 14px;background:#ffffff;">
-          <table style="width:100%;border-collapse:collapse;">
-            <tr>
-              <td style="font-weight:800;color:#0f172a;">${rightTeam.logoHtml}${escapeHtml(
-    rightTeam.name
-  )} <span style="display:block;font-size:11px;font-weight:600;color:#64748b;">${escapeHtml(
+        <td style="width:32%;padding:14px 12px;text-align:center;border-right:1px solid #cbd5e1;vertical-align:middle;">
+          ${rightTeam.logoHtml}
+          <div style="font-size:15px;font-weight:800;color:#0f172a;">${escapeHtml(
+            rightTeam.name
+          )} <span style="font-size:11px;font-weight:700;color:#64748b;">(${escapeHtml(
     rightTeam.code
-  )}</span></td>
-              <td style="text-align:right;font-size:20px;font-weight:900;color:${
-                rightTeam.color
-              };">${rightTeam.score}</td>
-            </tr>
-          </table>
+  )})</span></div>
+          <div style="font-size:28px;font-weight:900;line-height:1.1;margin-top:4px;color:${
+            rightTeam.color
+          };">${rightTeam.score}</div>
+        </td>
+        <td style="width:36%;padding:12px 14px;background:#f8fafc;vertical-align:middle;font-size:12px;color:#1e293b;">
+          <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#002F6C;letter-spacing:0.04em;margin-bottom:6px;border-bottom:1px solid #cbd5e1;padding-bottom:4px;">Dual Match Summary</div>
+          <div style="margin-bottom:4px;"><strong>Varsity Bouts:</strong> GC ${gcVarsityWins}-${gcVarsityLosses}</div>
+          <div style="margin-bottom:4px;"><strong>GC Bonus Wins:</strong> ${gcBonusWins}</div>
+          <div><strong>GC Scoring:</strong> ${gcTdTotal} TD &bull; ${gcRevTotal} Rev &bull; ${gcEscTotal} Esc &bull; ${gcNfTotal} NF</div>
         </td>
       </tr>
     </tbody>
@@ -2995,8 +3039,9 @@ ${exhibition
   <table style="width:100%;border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px;border:1px solid #cbd5e1;">
     <thead>
       <tr style="background:#1e293b;color:#f8fafc;font-size:11px;text-transform:uppercase;">
+        <th style="padding:7px 4px;width:24px;"></th>
         <th style="padding:7px 10px;text-align:left;width:60px;">Wt.</th>
-        <th style="padding:7px 10px;text-align:left;">Bout Result</th>
+        <th style="padding:7px 10px;text-align:left;">Result</th>
         <th style="padding:7px 10px;text-align:left;width:130px;">Decision</th>
         <th style="padding:7px 10px;text-align:center;width:54px;">${escapeHtml(
           leftTeam.code
@@ -3383,7 +3428,20 @@ function EventBoxScoresSection({
                 logo: oppLogo,
                 scoreClass: 'text-slate-700'
               };
-          const metaLine = [activeComp.date, activeComp.venue].filter(Boolean).join(' • ');
+          const formattedDate = formatDisplayDateMDY(activeComp.date);
+          const metaLine = [formattedDate, activeComp.venue].filter(Boolean).join(' • ');
+
+          const gcVarsityWins = dualData.varsity.filter((b) => b.result === 'W').length;
+          const gcVarsityLosses = dualData.varsity.filter((b) => b.result === 'L').length;
+          const gcBonusWins = dualData.varsity.filter(
+            (b) =>
+              b.result === 'W' &&
+              ['FALL', 'TF', 'MD'].includes(String(b.method || '').toUpperCase())
+          ).length;
+          const gcTdTotal = dualData.varsity.reduce((acc, b) => acc + Number(b.td || 0), 0);
+          const gcRevTotal = dualData.varsity.reduce((acc, b) => acc + Number(b.rv || 0), 0);
+          const gcEscTotal = dualData.varsity.reduce((acc, b) => acc + Number(b.esc || 0), 0);
+          const gcNfTotal = dualData.varsity.reduce((acc, b) => acc + Number(b.nf || 0), 0);
 
           const renderLivePeriodTable = (b) => {
             const periods =
@@ -3499,62 +3557,81 @@ function EventBoxScoresSection({
 
           return (
             <div className="space-y-4">
-              {/* CLEAN DATE / LOCATION LINE + AWAY-LEFT / HOME-RIGHT TEAM SCOREBOARD */}
+              {/* TINTED DATE / LOCATION BOX */}
               {metaLine && (
-                <div className="text-xs font-bold text-slate-600 px-1">{metaLine}</div>
+                <div className="bg-slate-200/80 border border-slate-300 border-l-4 border-l-[#002F6C] rounded-lg px-4 py-2.5 text-sm sm:text-base font-extrabold text-slate-900">
+                  {metaLine}
+                </div>
               )}
-              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-                <div className="grid grid-cols-2 divide-x divide-slate-200">
-                  <div className="p-4 flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      {leftSide.logo && (
-                        <img
-                          src={leftSide.logo}
-                          alt={leftSide.name}
-                          className="h-8 w-8 object-contain"
-                        />
-                      )}
-                      <div>
-                        <div className="font-extrabold text-sm text-slate-900">{leftSide.name}</div>
-                        <div className="text-[11px] text-slate-500">{leftSide.code}</div>
-                      </div>
-                    </div>
-                    <div className={`text-2xl font-black ${leftSide.scoreClass}`}>
-                      {leftSide.score}
-                    </div>
+
+              {/* STACKED LOGO / NAME / BIG SCORE + RIGHT RAIL TEAM SUMMARY */}
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+                <div className="md:col-span-4 p-4 flex flex-col items-center justify-center text-center">
+                  {leftSide.logo && (
+                    <img
+                      src={leftSide.logo}
+                      alt={leftSide.name}
+                      className="h-12 w-12 object-contain mb-1.5"
+                    />
+                  )}
+                  <div className="font-extrabold text-sm sm:text-base text-slate-900">
+                    {leftSide.name}{' '}
+                    <span className="text-xs font-bold text-slate-500">({leftSide.code})</span>
                   </div>
-                  <div className="p-4 flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      {rightSide.logo && (
-                        <img
-                          src={rightSide.logo}
-                          alt={rightSide.name}
-                          className="h-8 w-8 object-contain"
-                        />
-                      )}
-                      <div>
-                        <div className="font-extrabold text-sm text-slate-900">
-                          {rightSide.name}
-                        </div>
-                        <div className="text-[11px] text-slate-500">{rightSide.code}</div>
-                      </div>
-                    </div>
-                    <div className={`text-2xl font-black ${rightSide.scoreClass}`}>
-                      {rightSide.score}
-                    </div>
+                  <div className={`text-3xl font-black mt-1 ${leftSide.scoreClass}`}>
+                    {leftSide.score}
+                  </div>
+                </div>
+
+                <div className="md:col-span-4 p-4 flex flex-col items-center justify-center text-center">
+                  {rightSide.logo && (
+                    <img
+                      src={rightSide.logo}
+                      alt={rightSide.name}
+                      className="h-12 w-12 object-contain mb-1.5"
+                    />
+                  )}
+                  <div className="font-extrabold text-sm sm:text-base text-slate-900">
+                    {rightSide.name}{' '}
+                    <span className="text-xs font-bold text-slate-500">({rightSide.code})</span>
+                  </div>
+                  <div className={`text-3xl font-black mt-1 ${rightSide.scoreClass}`}>
+                    {rightSide.score}
+                  </div>
+                </div>
+
+                <div className="md:col-span-4 p-4 bg-slate-50 flex flex-col justify-center space-y-1.5 text-xs">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#002F6C] border-b border-slate-200 pb-1">
+                    Dual Match Summary
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600 font-semibold">Varsity Bouts:</span>
+                    <span className="font-extrabold text-slate-900">
+                      GC {gcVarsityWins}-{gcVarsityLosses}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600 font-semibold">GC Bonus Wins:</span>
+                    <span className="font-extrabold text-slate-900">{gcBonusWins}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600 font-semibold">GC Telemetry:</span>
+                    <span className="font-bold text-slate-800">
+                      {gcTdTotal} TD &bull; {gcRevTotal} Rev &bull; {gcEscTotal} Esc &bull;{' '}
+                      {gcNfTotal} NF
+                    </span>
                   </div>
                 </div>
               </div>
 
-              {/* VARSITY DUAL TABLE WITH EXPANDABLE PERIOD 1/2/3 SCORESHEET */}
+              {/* VARSITY DUAL TABLE WITH LEFT-END ARROW + EXPANDABLE PERIOD 1/2/3 SCORESHEET */}
               <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
                 <table className="w-full text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-800 text-white uppercase text-[11px]">
+                      <th className="py-2.5 px-2 w-7"></th>
                       <th className="py-2.5 px-3 text-left w-16">Wt.</th>
-                      <th className="py-2.5 px-3 text-left">
-                        Bout Result (Click row for Period 1–3 Scoresheet)
-                      </th>
+                      <th className="py-2.5 px-3 text-left">Result</th>
                       <th className="py-2.5 px-3 text-left w-36">Decision</th>
                       <th className="py-2.5 px-3 text-center w-14">{leftSide.code}</th>
                       <th className="py-2.5 px-3 text-center w-14">{rightSide.code}</th>
@@ -3562,31 +3639,38 @@ function EventBoxScoresSection({
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {dualData.varsity.map((b) => {
-                      const isOpen = Boolean(expandedBoutIds[b.id]);
+                      const isForfeit = String(b.method || '').toUpperCase() === 'FOR';
+                      const isOpen = !isForfeit && Boolean(expandedBoutIds[b.id]);
                       const leftRun = gettIsHome ? b.runOpp : b.runUs;
                       const rightRun = gettIsHome ? b.runUs : b.runOpp;
                       return (
                         <React.Fragment key={b.id}>
                           <tr
-                            onClick={() =>
-                              setExpandedBoutIds((prev) => ({ ...prev, [b.id]: !prev[b.id] }))
+                            onClick={() => {
+                              if (!isForfeit) {
+                                setExpandedBoutIds((prev) => ({ ...prev, [b.id]: !prev[b.id] }));
+                              }
+                            }}
+                            className={
+                              isForfeit ? 'bg-white' : 'hover:bg-slate-50 cursor-pointer'
                             }
-                            className="hover:bg-slate-50 cursor-pointer"
                           >
+                            <td className="py-2.5 px-2 text-center font-bold text-[#002F6C]">
+                              {isForfeit ? '' : isOpen ? '▼' : '▶'}
+                            </td>
                             <td className="py-2.5 px-3 font-extrabold text-[#002F6C]">{b.weight}</td>
                             <td className="py-2.5 px-3 text-slate-900">
                               {b.result === 'W' ? (
                                 <>
-                                  <strong>{b.wrestlerName}</strong> (GC) over {b.opponentName}
+                                  <strong>{b.wrestlerName}</strong> (GC) over {b.opponentName} (
+                                  {cleanOppCode})
                                 </>
                               ) : (
                                 <>
-                                  <strong>{b.opponentName}</strong> over {b.wrestlerName} (GC)
+                                  <strong>{b.opponentName}</strong> ({cleanOppCode}) over{' '}
+                                  {b.wrestlerName} (GC)
                                 </>
                               )}
-                              <span className="ml-2 text-[10px] font-bold text-indigo-700">
-                                {isOpen ? '▲ Hide Scoresheet' : '▼ Scoresheet'}
-                              </span>
                             </td>
                             <td className="py-2.5 px-3 font-mono font-bold text-[#002F6C]">
                               {b.scoreDetail}
@@ -3596,7 +3680,7 @@ function EventBoxScoresSection({
                           </tr>
                           {isOpen && (
                             <tr className="bg-slate-50">
-                              <td colSpan={5} className="px-4 py-3">
+                              <td colSpan={6} className="px-4 py-3">
                                 {renderLivePeriodTable(b)}
                               </td>
                             </tr>
@@ -3617,31 +3701,41 @@ function EventBoxScoresSection({
                   <table className="w-full text-xs border-collapse">
                     <tbody className="divide-y divide-slate-200">
                       {dualData.exhibition.map((b) => {
-                        const isOpen = Boolean(expandedBoutIds[b.id]);
+                        const isForfeit = String(b.method || '').toUpperCase() === 'FOR';
+                        const isOpen = !isForfeit && Boolean(expandedBoutIds[b.id]);
                         return (
                           <React.Fragment key={b.id}>
                             <tr
-                              onClick={() =>
-                                setExpandedBoutIds((prev) => ({ ...prev, [b.id]: !prev[b.id] }))
+                              onClick={() => {
+                                if (!isForfeit) {
+                                  setExpandedBoutIds((prev) => ({
+                                    ...prev,
+                                    [b.id]: !prev[b.id]
+                                  }));
+                                }
+                              }}
+                              className={
+                                isForfeit ? 'bg-white' : 'hover:bg-amber-50/40 cursor-pointer'
                               }
-                              className="hover:bg-amber-50/40 cursor-pointer"
                             >
+                              <td className="py-2.5 px-2 text-center font-bold text-amber-900 w-7">
+                                {isForfeit ? '' : isOpen ? '▼' : '▶'}
+                              </td>
                               <td className="py-2.5 px-3 font-extrabold text-amber-900 w-16">
                                 *{b.weight}
                               </td>
                               <td className="py-2.5 px-3 text-slate-900">
                                 {b.result === 'W' ? (
                                   <>
-                                    <strong>{b.wrestlerName}</strong> (GC) over {b.opponentName}
+                                    <strong>{b.wrestlerName}</strong> (GC) over {b.opponentName} (
+                                    {cleanOppCode})
                                   </>
                                 ) : (
                                   <>
-                                    <strong>{b.opponentName}</strong> over {b.wrestlerName} (GC)
+                                    <strong>{b.opponentName}</strong> ({cleanOppCode}) over{' '}
+                                    {b.wrestlerName} (GC)
                                   </>
                                 )}
-                                <span className="ml-2 text-[10px] font-bold text-indigo-700">
-                                  {isOpen ? '▲ Hide Scoresheet' : '▼ Scoresheet'}
-                                </span>
                               </td>
                               <td className="py-2.5 px-3 font-mono font-bold text-[#002F6C] w-36">
                                 {b.scoreDetail}
@@ -3649,7 +3743,7 @@ function EventBoxScoresSection({
                             </tr>
                             {isOpen && (
                               <tr className="bg-slate-50">
-                                <td colSpan={3} className="px-4 py-3">
+                                <td colSpan={4} className="px-4 py-3">
                                   {renderLivePeriodTable(b)}
                                 </td>
                               </tr>
