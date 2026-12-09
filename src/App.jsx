@@ -925,6 +925,41 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
 // ============================================================================
 // 2C. TRACKWRESTLING TOURNAMENT PRINT SCORE SHEET ENRICHMENT PARSER
 // ============================================================================
+function extractDualColumnTelemetry(lines) {
+  // TrackWrestling Print Score Sheets place top/left wrestler's actions at the start
+  // of a line and bottom/right wrestler's actions after a tab or multiple spaces.
+  const top = { td: 0, rv: 0, esc: 0, nf: 0 };
+  const bot = { td: 0, rv: 0, esc: 0, nf: 0 };
+
+  for (const rawLine of lines) {
+    if (!rawLine || !rawLine.trim()) continue;
+    // Split line into left (top wrestler) vs right (bottom wrestler) segments when tab/wide gap exists
+    const segments = rawLine.split(/\t+|\s{2,}/);
+    const hasLeadingIndent = /^\s+/.test(rawLine);
+
+    segments.forEach((seg, idx) => {
+      const target =
+        segments.length === 1
+          ? hasLeadingIndent
+            ? bot
+            : top
+          : idx % 2 === 0 && !hasLeadingIndent
+          ? top
+          : bot;
+
+      const tokens = seg.trim().split(/\s+/);
+      for (const tok of tokens) {
+        if (/^Td\d+$/i.test(tok)) target.td++;
+        else if (/^R\d+$/i.test(tok)) target.rv++;
+        else if (/^E\d+$/i.test(tok)) target.esc++;
+        else if (/^N\d+$/i.test(tok)) target.nf++;
+      }
+    });
+  }
+
+  return { top, bot };
+}
+
 function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEventBouts = [] }) {
   const rawLines = String(rawText || '')
     .replace(/\r/g, '')
@@ -976,7 +1011,6 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
     if (topId.athlete && !botId.athlete) ourSide = 'top';
     else if (botId.athlete && !topId.athlete) ourSide = 'bot';
     else {
-      // Fallback: check against wrestlers already imported in FloWrestling CSV for this tournament
       const topNorm = normalizePersonKey(topName);
       const botNorm = normalizePersonKey(botName);
       const inEventTop = existingEventBouts.some(
@@ -991,8 +1025,6 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
 
     if (!ourSide) return;
 
-    // In TrackWrestling Tournament Print Score Sheets, the winning wrestler is listed first (top)
-    const outcome = ourSide === 'top' ? 'W' : 'L';
     const ourRawName = ourSide === 'top' ? topName : botName;
     const oppRawName = ourSide === 'top' ? botName : topName;
     const identity = ourSide === 'top' ? topId : botId;
@@ -1000,52 +1032,87 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
     const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
 
     const parsedRes = parseTrackDualResultLine(resultRaw);
-    const telemetry = extractScoringTelemetry(scoringLines);
+    const colTelemetry = extractDualColumnTelemetry(scoringLines);
+    const flatTelemetry = extractScoringTelemetry(scoringLines);
+
+    // TrackWrestling tournament print sheets list winner on top (most common),
+    // but some bracket views list top/bottom bracket slot regardless of winner.
+    const defaultOutcome = ourSide === 'top' ? 'W' : 'L';
+    const sideStats = ourSide === 'top' ? colTelemetry.top : colTelemetry.bot;
+    const totalActions = sideStats.td + sideStats.rv + sideStats.esc + sideStats.nf;
 
     parsedEntries.push({
+      entryIndex: bIdx,
       weight: wh.weight,
       athleteId,
       wrestlerName: canonicalName,
+      rawWrestlerName: ourRawName,
       opponentName: oppRawName,
-      result: outcome,
+      result: defaultOutcome,
       method: parsedRes.method,
       scoreDetail: parsedRes.scoreDetail,
-      td: outcome === 'W' ? telemetry.td : 0,
-      rv: outcome === 'W' ? telemetry.rv : 0,
-      esc: outcome === 'W' ? telemetry.esc : 0,
-      nf: outcome === 'W' ? telemetry.nf : 0
+      td: totalActions > 0 ? sideStats.td : defaultOutcome === 'W' ? flatTelemetry.td : 0,
+      rv: totalActions > 0 ? sideStats.rv : defaultOutcome === 'W' ? flatTelemetry.rv : 0,
+      esc: totalActions > 0 ? sideStats.esc : defaultOutcome === 'W' ? flatTelemetry.esc : 0,
+      nf: totalActions > 0 ? sideStats.nf : defaultOutcome === 'W' ? flatTelemetry.nf : 0
     });
   });
 
-  // Match each parsed TrackWrestling bout to an existing FloWrestling CSV bout for this tournament
+  // Pass 1: Strict match (weight + wrestler + W/L + opponent name)
+  // Pass 2: Relaxed match (weight + wrestler + opponent name + method, ignoring W/L orientation)
+  // Pass 3: Method + opponent last-name / fuzzy match
   const usedBoutIds = new Set();
-  const matchedPairs = parsedEntries.map((entry) => {
-    const oppNorm = normalizePersonKey(entry.opponentName);
-    const oppParts = oppNorm.split(' ');
-    const oppLast = oppParts[oppParts.length - 1] || '';
+  const matchedPairs = parsedEntries.map((entry) => ({
+    ...entry,
+    matchedBout: null,
+    matchConfidence: 'unmatched'
+  }));
 
-    const candidate = existingEventBouts.find((b) => {
-      if (usedBoutIds.has(b.id)) return false;
-      if (String(b.weight) !== String(entry.weight)) return false;
-      if (b.athleteId !== entry.athleteId && normalizePersonKey(b.wrestlerName) !== normalizePersonKey(entry.wrestlerName)) {
+  function tryMatchPass(relaxedOutcome, allowLooseName) {
+    matchedPairs.forEach((pair) => {
+      if (pair.matchedBout) return;
+      const oppNorm = normalizePersonKey(pair.opponentName);
+      const oppParts = oppNorm.split(' ');
+      const oppFirstInit = oppParts[0]?.[0] || '';
+      const oppLast = oppParts[oppParts.length - 1] || '';
+
+      const candidate = existingEventBouts.find((b) => {
+        if (usedBoutIds.has(b.id)) return false;
+        if (String(b.weight) !== String(pair.weight)) return false;
+        if (
+          b.athleteId !== pair.athleteId &&
+          normalizePersonKey(b.wrestlerName) !== normalizePersonKey(pair.wrestlerName)
+        ) {
+          return false;
+        }
+        if (!relaxedOutcome && b.result !== pair.result) return false;
+        if (relaxedOutcome && b.method !== pair.method && pair.method !== 'DEC') return false;
+
+        const bOppNorm = normalizePersonKey(b.opponentName);
+        if (bOppNorm === oppNorm) return true;
+        if (levenshtein(bOppNorm, oppNorm) <= 3) return true;
+
+        const bParts = bOppNorm.split(' ');
+        const bFirstInit = bParts[0]?.[0] || '';
+        const bLast = bParts[bParts.length - 1] || '';
+        if (oppLast && bLast === oppLast && (!allowLooseName ? oppFirstInit === bFirstInit : true)) {
+          return true;
+        }
         return false;
+      });
+
+      if (candidate) {
+        usedBoutIds.add(candidate.id);
+        pair.matchedBout = candidate;
+        pair.result = candidate.result;
+        pair.matchConfidence = relaxedOutcome ? 'relaxed' : 'exact';
       }
-      if (b.result !== entry.result) return false;
-      const bOppNorm = normalizePersonKey(b.opponentName);
-      if (bOppNorm === oppNorm) return true;
-      if (oppLast && bOppNorm.endsWith(oppLast)) return true;
-      return levenshtein(bOppNorm, oppNorm) <= 2;
     });
+  }
 
-    if (candidate) {
-      usedBoutIds.add(candidate.id);
-    }
-
-    return {
-      ...entry,
-      matchedBout: candidate || null
-    };
-  });
+  tryMatchPass(false, false);
+  tryMatchPass(true, false);
+  tryMatchPass(true, true);
 
   return {
     gettysburgEntries: matchedPairs,
@@ -4127,6 +4194,7 @@ function MatchIngestionSection({
 
   // --- TrackWrestling Tournament Score Sheet Enrichment State ---
   const [trackTourneyRawText, setTrackTourneyRawText] = useState('');
+  const [manualPairOverrides, setManualPairOverrides] = useState({});
   const [enrichingTrack, setEnrichingTrack] = useState(false);
 
   const activeComp = useMemo(
@@ -4141,6 +4209,7 @@ function MatchIngestionSection({
         activeComp.tournamentTeamPts != null ? String(activeComp.tournamentTeamPts) : ''
       );
       setTrackTourneyRawText('');
+      setManualPairOverrides({});
     }
   }, [activeComp?.id]);
 
@@ -4197,14 +4266,37 @@ function MatchIngestionSection({
   const parsedTrackTourneyPreview = useMemo(() => {
     if (!trackTourneyRawText.trim()) return null;
     try {
-      return parseTrackTournamentScoreSheet(trackTourneyRawText, {
+      const base = parseTrackTournamentScoreSheet(trackTourneyRawText, {
         allRoster,
         existingEventBouts: savedEventBouts
       });
+      if (base.error) return base;
+
+      const mergedEntries = base.gettysburgEntries.map((entry) => {
+        const overrideId = manualPairOverrides[entry.entryIndex];
+        if (!overrideId) return entry;
+        if (overrideId === '__skip__') {
+          return { ...entry, matchedBout: null, matchConfidence: 'skipped' };
+        }
+        const manualBout = savedEventBouts.find((b) => b.id === overrideId) || null;
+        return {
+          ...entry,
+          matchedBout: manualBout,
+          matchConfidence: manualBout ? 'manual' : 'unmatched'
+        };
+      });
+
+      return {
+        ...base,
+        gettysburgEntries: mergedEntries,
+        matchedCount: mergedEntries.filter((m) => m.matchedBout).length,
+        unmatchedCount: mergedEntries.filter((m) => !m.matchedBout && m.matchConfidence !== 'skipped')
+          .length
+      };
     } catch (err) {
       return { error: err?.message || 'Unable to parse TrackWrestling Tournament Score Sheet.' };
     }
-  }, [trackTourneyRawText, allRoster, savedEventBouts]);
+  }, [trackTourneyRawText, allRoster, savedEventBouts, manualPairOverrides]);
 
   async function handleCommitTrackTourneyEnrich() {
     if (
@@ -4222,6 +4314,7 @@ function MatchIngestionSection({
         matchedPairs: parsedTrackTourneyPreview.gettysburgEntries
       });
       setTrackTourneyRawText('');
+      setManualPairOverrides({});
     } finally {
       setEnrichingTrack(false);
     }
@@ -4693,7 +4786,10 @@ function MatchIngestionSection({
               <textarea
                 rows={5}
                 value={trackTourneyRawText}
-                onChange={(e) => setTrackTourneyRawText(e.target.value)}
+                onChange={(e) => {
+                  setTrackTourneyRawText(e.target.value);
+                  setManualPairOverrides({});
+                }}
                 disabled={!savedEventBouts.length}
                 placeholder={
                   savedEventBouts.length
@@ -4710,18 +4806,71 @@ function MatchIngestionSection({
               )}
 
               {parsedTrackTourneyPreview && !parsedTrackTourneyPreview.error && (
-                <div className="bg-slate-50 border border-slate-200 rounded-md p-2.5 text-xs space-y-1">
-                  <div className="font-bold text-slate-800">
-                    Found {parsedTrackTourneyPreview.gettysburgEntries.length} Gettysburg bouts in
-                    print sheet:
+                <div className="bg-slate-50 border border-slate-200 rounded-md p-3 text-xs space-y-2.5">
+                  <div>
+                    <div className="font-bold text-slate-800">
+                      Found {parsedTrackTourneyPreview.gettysburgEntries.length} Gettysburg bouts in
+                      print sheet:
+                    </div>
+                    <div className="text-emerald-700 font-semibold">
+                      &bull; {parsedTrackTourneyPreview.matchedCount} matched to saved Flo CSV bouts
+                    </div>
+                    {parsedTrackTourneyPreview.unmatchedCount > 0 && (
+                      <div className="text-amber-700 font-semibold">
+                        &bull; {parsedTrackTourneyPreview.unmatchedCount} unmatched (assign below or
+                        skip)
+                      </div>
+                    )}
                   </div>
-                  <div className="text-emerald-700 font-semibold">
-                    &bull; {parsedTrackTourneyPreview.matchedCount} matched to saved Flo CSV bouts
-                  </div>
-                  {parsedTrackTourneyPreview.unmatchedCount > 0 && (
-                    <div className="text-amber-700 font-semibold">
-                      &bull; {parsedTrackTourneyPreview.unmatchedCount} unmatched (check roster
-                      aliases)
+
+                  {/* Interactive Unmatched Bout Reconciliation List */}
+                  {parsedTrackTourneyPreview.gettysburgEntries.some((e) => !e.matchedBout) && (
+                    <div className="border-t border-slate-200 pt-2 space-y-2 max-h-64 overflow-y-auto">
+                      <div className="text-[11px] font-bold uppercase text-slate-600">
+                        Unmatched Print-Sheet Bouts (Manual Linker)
+                      </div>
+                      {parsedTrackTourneyPreview.gettysburgEntries
+                        .filter((e) => !e.matchedBout)
+                        .map((entry) => {
+                          const sameWeightCandidates = savedEventBouts.filter(
+                            (b) =>
+                              String(b.weight) === String(entry.weight) &&
+                              b.method !== 'BYE'
+                          );
+                          return (
+                            <div
+                              key={entry.entryIndex}
+                              className="bg-white border border-amber-200 rounded p-2 space-y-1"
+                            >
+                              <div className="text-[11px] font-bold text-slate-900">
+                                {entry.weight} lbs: {entry.wrestlerName} vs. {entry.opponentName}{' '}
+                                <span className="text-slate-500 font-normal">
+                                  ({entry.scoreDetail} &bull; TD:{entry.td} R:{entry.rv} E:{entry.esc}{' '}
+                                  NF:{entry.nf})
+                                </span>
+                              </div>
+                              <select
+                                value={manualPairOverrides[entry.entryIndex] || ''}
+                                onChange={(e) =>
+                                  setManualPairOverrides((prev) => ({
+                                    ...prev,
+                                    [entry.entryIndex]: e.target.value
+                                  }))
+                                }
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-[11px] bg-slate-50"
+                              >
+                                <option value="">-- Select Flo CSV Bout to Link --</option>
+                                <option value="__skip__">Skip / Ignore this bout</option>
+                                {sameWeightCandidates.map((cand) => (
+                                  <option key={cand.id} value={cand.id}>
+                                    {cand.wrestlerName} vs. {cand.opponentName} ({cand.round} &bull;{' '}
+                                    {cand.result} {cand.scoreDetail})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        })}
                     </div>
                   )}
                 </div>
