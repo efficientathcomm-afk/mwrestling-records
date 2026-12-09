@@ -526,19 +526,24 @@ function parseFloWrestlingTournamentCsv(csvText, options = {}) {
     return { schools: [], bouts: [], wrestlerBoxes: [], totalCsvRows: 0 };
   }
 
-  const header = rows[0].map((h) => h.toLowerCase());
+  const header = rows[0].map((h) => h.toLowerCase().trim());
   const colIdx = {
-    weight: header.findIndex((h) => h.includes('weight')),
+    weight: header.findIndex((h) => h === 'weight' || h.includes('weight')),
     round: header.findIndex((h) => h.includes('round')),
     bout: header.findIndex((h) => h.includes('bout')),
+    winner: header.findIndex((h) => h.includes('winning wrestler') || h === 'winner'),
+    loser: header.findIndex((h) => h.includes('losing wrestler') || h === 'loser'),
     w1: header.findIndex((h) => h.includes('wrestler 1') || h === 'wrestler1'),
     w2: header.findIndex((h) => h.includes('wrestler 2') || h === 'wrestler2'),
     result: header.findIndex((h) => h.includes('result'))
   };
 
-  if (colIdx.weight === -1 || colIdx.w1 === -1 || colIdx.w2 === -1 || colIdx.result === -1) {
+  const isWinnerLoserFormat = colIdx.winner !== -1 && colIdx.loser !== -1;
+  const isW1W2Format = colIdx.w1 !== -1 && colIdx.w2 !== -1;
+
+  if (colIdx.weight === -1 || colIdx.result === -1 || (!isWinnerLoserFormat && !isW1W2Format)) {
     throw new Error(
-      'CSV headers must include Weight Class, Round, Wrestler 1, Wrestler 2, and Result.'
+      'CSV headers must include Weight (or Weight Class), Result, and either Winning Wrestler / Losing Wrestler or Wrestler 1 / Wrestler 2.'
     );
   }
 
@@ -550,14 +555,23 @@ function parseFloWrestlingTournamentCsv(csvText, options = {}) {
     const weight = normalizeWeightValue(r[colIdx.weight]);
     const round = colIdx.round >= 0 ? r[colIdx.round] || '' : '';
     const boutNum = colIdx.bout >= 0 ? r[colIdx.bout] || '' : '';
-    const w1 = parseFloCompetitorCell(r[colIdx.w1]);
-    const w2 = parseFloCompetitorCell(r[colIdx.w2]);
-    const res = parseFloResultCell(r[colIdx.result], w1, w2);
 
-    if (w1.school) schoolSet.add(w1.school);
-    if (w2.school) schoolSet.add(w2.school);
+    const c1 = parseFloCompetitorCell(r[isWinnerLoserFormat ? colIdx.winner : colIdx.w1]);
+    const c2 = parseFloCompetitorCell(r[isWinnerLoserFormat ? colIdx.loser : colIdx.w2]);
+    const res = parseFloResultCell(r[colIdx.result], c1, c2);
 
-    rawRecords.push({ weight, round, boutNum, w1, w2, res });
+    if (c1.school) schoolSet.add(c1.school);
+    if (c2.school) schoolSet.add(c2.school);
+
+    rawRecords.push({
+      weight,
+      round,
+      boutNum,
+      c1,
+      c2,
+      res,
+      isWinnerLoserFormat
+    });
   }
 
   const normTarget = String(targetSchool || '').trim().toLowerCase();
@@ -565,8 +579,8 @@ function parseFloWrestlingTournamentCsv(csvText, options = {}) {
 
   for (const rec of rawRecords) {
     const sides = [
-      { me: rec.w1, opp: rec.w2 },
-      { me: rec.w2, opp: rec.w1 }
+      { me: rec.c1, opp: rec.c2, isExplicitWinner: rec.isWinnerLoserFormat },
+      { me: rec.c2, opp: rec.c1, isExplicitWinner: false }
     ];
 
     for (const side of sides) {
@@ -591,11 +605,16 @@ function parseFloWrestlingTournamentCsv(csvText, options = {}) {
       } else if (rec.res.isNoContest) {
         resultCode = 'NC';
       } else {
-        const winnerNorm = normalizePersonKey(rec.res.winnerName);
-        const meNorm = normalizePersonKey(side.me.name);
-        const isWin =
-          winnerNorm === meNorm ||
-          (winnerNorm && meNorm && (winnerNorm.includes(meNorm) || meNorm.includes(winnerNorm)));
+        let isWin = false;
+        if (rec.isWinnerLoserFormat) {
+          isWin = side.isExplicitWinner;
+        } else {
+          const winnerNorm = normalizePersonKey(rec.res.winnerName);
+          const meNorm = normalizePersonKey(side.me.name);
+          isWin =
+            winnerNorm === meNorm ||
+            (winnerNorm && meNorm && (winnerNorm.includes(meNorm) || meNorm.includes(winnerNorm)));
+        }
         resultCode = isWin ? 'W' : 'L';
         if (rec.res.winnerScore !== null && rec.res.loserScore !== null) {
           ptsFor = isWin ? rec.res.winnerScore : rec.res.loserScore;
