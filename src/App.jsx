@@ -401,15 +401,15 @@ function parseDelimitedRows(rawText) {
 function getRoundSortOrder(roundName) {
   const r = String(roundName || '').toLowerCase();
   if (r.includes('pigtail') || r.includes('prelim')) return 5;
-  if (r.includes('champ. round 1') || r === 'round 1') return 10;
-  if (r.includes('cons. round 1')) return 15;
-  if (r.includes('champ. round 2') || r === 'round 2') return 20;
-  if (r.includes('cons. round 2')) return 25;
+  if (r.includes('champ. round 1') || r.includes('champ. rd 1') || r === 'round 1' || r === 'rd 1') return 10;
+  if (r.includes('cons. round 1') || r.includes('cons. rd 1')) return 15;
+  if (r.includes('champ. round 2') || r.includes('champ. rd 2') || r === 'round 2' || r === 'rd 2') return 20;
+  if (r.includes('cons. round 2') || r.includes('cons. rd 2')) return 25;
   if (r.includes('quarter')) return 30;
-  if (r.includes('cons. round 3')) return 35;
-  if (r.includes('cons. round 4')) return 40;
+  if (r.includes('cons. round 3') || r.includes('cons. rd 3')) return 35;
+  if (r.includes('cons. round 4') || r.includes('cons. rd 4')) return 40;
   if (r.includes('semi') && !r.includes('cons')) return 50;
-  if (r.includes('cons. round 5')) return 55;
+  if (r.includes('cons. round 5') || r.includes('cons. rd 5')) return 55;
   if (r.includes('cons. semi')) return 60;
   if (r.includes('7th')) return 70;
   if (r.includes('5th')) return 75;
@@ -548,7 +548,7 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
   const colIdx = {
     date: headers.findIndex((h) => h === 'date'),
     weight: headers.findIndex((h) => h === 'weight' || h === 'weight class' || h === 'wt'),
-    round: headers.findIndex((h) => h === 'round'),
+    round: headers.findIndex((h) => h === 'round' || h === 'round name' || h === 'bout round'),
     winWrestler: headers.findIndex((h) => h === 'winning wrestler' || h === 'winner'),
     winTeam: headers.findIndex((h) => h === 'winning team' || h === 'winner team'),
     result: headers.findIndex((h) => h === 'result'),
