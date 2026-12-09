@@ -53,7 +53,7 @@ function renderLucideIcon(IconComp, className = 'h-4 w-4') {
 }
 
 // ============================================================================
-// 0. FIREBASE INITIALIZATION (mwrest-records)
+// 0. FIREBASE INITIALIZATION & SHARED HELPERS (mwrest-records)
 // ============================================================================
 const firebaseConfig = {
   apiKey: 'AIzaSyBIbV-7zLBnhVvcP9pCKJXUEprUHUtI5xU',
@@ -76,13 +76,6 @@ const SEASONS_COLLECTION = 'master_seasons';
 const BOUTS_COLLECTION = 'master_bouts';
 
 const WEIGHT_CLASSES = ['125', '133', '141', '149', '157', '165', '174', '184', '197', '285'];
-const CLASS_PROGRESSION = {
-  'Fr.': 'So.',
-  'So.': 'Jr.',
-  'Jr.': 'Sr.',
-  'Sr.': 'Gr.',
-  'Gr.': 'Gr.'
-};
 const DEFAULT_SEASON = '2026-27';
 
 const LS_KEYS = {
@@ -110,6 +103,13 @@ const DEFAULT_SEASONS = [
   }
 ];
 
+const CLASS_PROGRESSION = {
+  'Fr.': 'So.',
+  'So.': 'Jr.',
+  'Jr.': 'Sr.',
+  'Sr.': 'Gr.'
+};
+
 function slugifyId(prefix, val) {
   return (
     prefix +
@@ -122,19 +122,11 @@ function slugifyId(prefix, val) {
   );
 }
 
-function normalizePersonKey(str) {
-  return String(str || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function splitFirstAndLastName(fullName) {
   const clean = String(fullName || '').trim().replace(/\s+/g, ' ');
   if (!clean) return { firstName: '', lastName: '' };
   const parts = clean.split(' ');
-  if (parts.length === 1) return { firstName: parts[0], lastName: parts[0] };
+  if (parts.length === 1) return { firstName: parts[0], lastName: '' };
   const suffixes = new Set(['jr', 'jr.', 'sr', 'sr.', 'ii', 'iii', 'iv']);
   if (parts.length >= 3 && suffixes.has(parts[parts.length - 1].toLowerCase())) {
     return {
@@ -146,6 +138,34 @@ function splitFirstAndLastName(fullName) {
     firstName: parts[0],
     lastName: parts.slice(1).join(' ')
   };
+}
+
+function generateAliases(fullName) {
+  const clean = String(fullName || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return [];
+  const parts = clean.split(' ');
+  const set = new Set([clean, clean.toLowerCase()]);
+  if (parts.length >= 2) {
+    const first = parts[0];
+    const last = parts.slice(1).join(' ');
+    set.add(`${first[0]}. ${last}`);
+    set.add(`${last}, ${first}`);
+  }
+  return Array.from(set);
+}
+
+function normalizeWeightValue(raw) {
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (WEIGHT_CLASSES.includes(digits)) return digits;
+  return digits || '125';
+}
+
+function normalizePersonKey(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function levenshtein(a, b) {
@@ -163,24 +183,6 @@ function levenshtein(a, b) {
   return dp[m][n];
 }
 
-function generateAliases(fullName) {
-  const clean = String(fullName || '').trim().replace(/\s+/g, ' ');
-  if (!clean) return [];
-  const parts = clean.split(' ');
-  const set = new Set([clean, clean.toLowerCase()]);
-  if (parts.length >= 2) {
-    const first = parts[0];
-    const last = parts.slice(1).join(' ');
-    set.add(`${first[0]}. ${last}`);
-    set.add(`${last}, ${first}`);
-  }
-  return Array.from(set);
-}
-
-/**
- * Resolves an incoming wrestler name against ALL seasons in master_roster.
- * Returns { matchType: 'exact' | 'fuzzy' | 'new', athlete, candidates }
- */
 function resolveAthleteIdentity(rawName, allRoster) {
   const norm = normalizePersonKey(rawName);
   if (!norm) return { matchType: 'new', athlete: null, candidates: [] };
@@ -212,50 +214,59 @@ function resolveAthleteIdentity(rawName, allRoster) {
   return { matchType: 'new', athlete: null, candidates: [] };
 }
 
-function stripEventPrefixAndYear(rawName) {
-  return String(rawName || '')
-    .trim()
-    .replace(/^(vs\.?|at|@)\s+/i, '')
-    .replace(/\b20\d{2}(-\d{2})?\b/g, '')
-    .replace(/\b\d+(st|nd|rd|th)\s+annual\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+function getSeasonSnapshot(athlete, seasonId) {
+  const meta = athlete?.seasonMeta?.[seasonId];
+  return {
+    weight: meta?.weight || athlete?.weight || '125',
+    classYear: meta?.classYear || athlete?.classYear || ''
+  };
 }
 
-function normalizeEventKey(rawName) {
-  return stripEventPrefixAndYear(rawName)
-    .toLowerCase()
-    .replace(/\binvitational\b/g, 'invite')
-    .replace(/\bchampionships?\b/g, 'champ')
-    .replace(/\buniversity\b|\bcollege\b/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
+function stripEventPrefixAndYear(rawName) {
+  return String(rawName || '')
+    .replace(/^\s*(vs\.?|at|@)\s+/i, '')
+    .replace(/^\s*20\d{2}(-\d{2})?\s+/i, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function generateEventAliases(rawName) {
-  const raw = String(rawName || '').trim();
-  const stripped = stripEventPrefixAndYear(raw);
-  const set = new Set([raw, raw.toLowerCase(), stripped, stripped.toLowerCase()]);
-  return Array.from(set).filter(Boolean);
+  const clean = String(rawName || '').trim();
+  const stripped = stripEventPrefixAndYear(clean);
+  const set = new Set();
+  if (clean) {
+    set.add(clean);
+    set.add(clean.toLowerCase());
+  }
+  if (stripped) {
+    set.add(stripped);
+    set.add(stripped.toLowerCase());
+  }
+  return Array.from(set);
 }
 
-function resolveCanonicalEventSeries(rawName, allSeries) {
-  const norm = normalizeEventKey(rawName);
+function resolveCanonicalEventSeries(rawName, eventSeriesList) {
+  const stripped = stripEventPrefixAndYear(rawName);
+  const norm = normalizePersonKey(stripped);
   if (!norm) return { matchType: 'new', series: null, candidates: [] };
 
-  for (const s of allSeries) {
-    const pool = [s.canonicalName, ...(s.aliases || [])].map(normalizeEventKey);
+  for (const s of eventSeriesList) {
+    const pool = [s.canonicalName, ...(s.aliases || [])]
+      .map(stripEventPrefixAndYear)
+      .map(normalizePersonKey);
     if (pool.includes(norm)) {
       return { matchType: 'exact', series: s, candidates: [s] };
     }
   }
 
-  const candidates = allSeries.filter((s) => {
-    const sNorm = normalizeEventKey(s.canonicalName);
+  const candidates = eventSeriesList.filter((s) => {
+    const sNorm = normalizePersonKey(s.canonicalName);
     if (!sNorm) return false;
-    if (levenshtein(norm, sNorm) <= 3) return true;
-    return norm.length >= 6 && sNorm.length >= 6 && (norm.includes(sNorm) || sNorm.includes(norm));
+    return (
+      levenshtein(norm, sNorm) <= 3 ||
+      (norm.length >= 6 && sNorm.includes(norm)) ||
+      (sNorm.length >= 6 && norm.includes(sNorm))
+    );
   });
 
   if (candidates.length > 0) {
@@ -265,97 +276,82 @@ function resolveCanonicalEventSeries(rawName, allSeries) {
   return { matchType: 'new', series: null, candidates: [] };
 }
 
-function normalizeWeightValue(raw) {
-  const digits = String(raw || '').replace(/[^0-9]/g, '');
-  if (WEIGHT_CLASSES.includes(digits)) return digits;
-  return digits || '125';
-}
-
-function getSeasonSnapshot(athlete, seasonId) {
-  const snap = athlete?.seasonMeta?.[seasonId] || {};
-  return {
-    weight: snap.weight || athlete?.weight || '125',
-    classYear: snap.classYear || athlete?.classYear || ''
-  };
-}
-
 function normalizeScheduleDate(rawDate, seasonId) {
-  const clean = String(rawDate || '').trim();
-  if (!clean) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  const s = String(rawDate || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
 
-  const fullSlash = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
-  if (fullSlash) {
-    const mm = fullSlash[1].padStart(2, '0');
-    const dd = fullSlash[2].padStart(2, '0');
-    const yr = fullSlash[3].length === 2 ? `20${fullSlash[3]}` : fullSlash[3];
-    return `${yr}-${mm}-${dd}`;
+  const parts = s.split(/[\/\-]/).map((p) => p.trim());
+  if (parts.length >= 2) {
+    const month = Number(parts[0]);
+    const day = Number(parts[1]);
+    let year = parts[2] ? Number(parts[2]) : null;
+    if (year && year < 100) year += 2000;
+    if (!year) {
+      const startYear = Number(String(seasonId || '2026-27').split('-')[0]) || 2026;
+      year = month >= 8 ? startYear : startYear + 1;
+    }
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
   }
-
-  const shortMd = clean.match(/^(\d{1,2})[\/\-](\d{1,2})$/);
-  if (shortMd) {
-    const monthNum = Number(shortMd[1]);
-    const mm = String(monthNum).padStart(2, '0');
-    const dd = shortMd[2].padStart(2, '0');
-    const startYear = Number(String(seasonId || '').slice(0, 4)) || new Date().getFullYear();
-    const yr = monthNum >= 8 ? startYear : startYear + 1;
-    return `${yr}-${mm}-${dd}`;
-  }
-
-  const parsed = new Date(clean);
-  if (!Number.isNaN(parsed.getTime())) {
-    const yr = parsed.getFullYear();
-    const mm = String(parsed.getMonth() + 1).padStart(2, '0');
-    const dd = String(parsed.getDate()).padStart(2, '0');
-    return `${yr}-${mm}-${dd}`;
-  }
-
-  return clean;
+  return s;
 }
 
-function inferScheduleType(rawType, eventName) {
-  const t = String(rawType || '').trim().toLowerCase();
-  if (t.startsWith('t') || t.includes('inv') || t.includes('open') || t.includes('champ')) {
+function inferScheduleType(rawType, rawName) {
+  const t = String(rawType || '').toLowerCase();
+  if (t.includes('tour') || t.includes('inv') || t.includes('open') || t.includes('champ')) {
     return 'tournament';
   }
-  if (t.startsWith('d') || t.includes('dual')) {
-    return 'dual';
-  }
-  const n = String(eventName || '').toLowerCase();
-  if (/\b(invitational|invite|open|championships?|classic|dual\s*s|regional|nationals?|petrofest)\b/.test(n)) {
+  if (t.includes('dual')) return 'dual';
+  const n = String(rawName || '').toLowerCase();
+  if (
+    n.includes('invite') ||
+    n.includes('invitational') ||
+    n.includes('open') ||
+    n.includes('tournament') ||
+    n.includes('championship') ||
+    n.includes('classic') ||
+    n.includes('regional')
+  ) {
     return 'tournament';
   }
   return 'dual';
 }
 
-function inferSiteType(rawSite, eventName) {
-  const s = String(rawSite || '').trim().toLowerCase();
-  if (s.startsWith('h') || s.includes('home')) return 'home';
+function inferSiteType(rawSite, rawName) {
+  const s = String(rawSite || '').toLowerCase();
   if (s.startsWith('a') || s.includes('away') || s.includes('road')) return 'away';
   if (s.startsWith('n') || s.includes('neut')) return 'neutral';
-  const n = String(eventName || '').trim().toLowerCase();
-  if (/^(at|@)\s+/.test(n)) return 'away';
-  if (/^vs\.?\s+/.test(n)) return 'home';
+  if (s.startsWith('h') || s.includes('home')) return 'home';
+  if (/^\s*(at|@)\s+/i.test(String(rawName || ''))) return 'away';
   return 'home';
 }
 
-function parseBooleanFlag(rawVal) {
-  const v = String(rawVal || '').trim().toLowerCase();
-  return ['y', 'yes', 'true', '1', 'cc', 'conf', 'conference', 'post', 'postseason', 'x'].includes(v);
+function parseBooleanFlag(val) {
+  const v = String(val || '').trim().toLowerCase();
+  return v === 'y' || v === 'yes' || v === 'true' || v === '1' || v === 'x';
 }
 
 // ============================================================================
-// FLOWRESTLING TOURNAMENT CSV PARSER (MessiahPetrofesInvitational.csv FORMAT)
+// FLOWRESTLING TOURNAMENT CSV PARSER (12-COLUMN FLO EXPORT FORMAT)
+// Date | Weight | Round | Winning Wrestler | Winning Team | Result | Win Type | Losing Wrestler | Losing Team | City | State | Event
 // ============================================================================
-function parseCsvRows(csvText) {
+function parseDelimitedRows(rawText) {
+  const cleanText = String(rawText || '').replace(/^\uFEFF/, '');
+  const firstNonEmpty = cleanText.split(/\r?\n/).find((l) => l.trim().length > 0) || '';
+  const tabCount = (firstNonEmpty.match(/\t/g) || []).length;
+  const commaCount = (firstNonEmpty.match(/,/g) || []).length;
+  const delimiter = tabCount > commaCount ? '\t' : ',';
+
   const rows = [];
   let row = [];
   let cell = '';
   let inQuotes = false;
 
-  for (let i = 0; i < csvText.length; i++) {
-    const ch = csvText[i];
-    const next = csvText[i + 1];
+  for (let i = 0; i < cleanText.length; i++) {
+    const ch = cleanText[i];
+    const next = cleanText[i + 1];
 
     if (ch === '"') {
       if (inQuotes && next === '"') {
@@ -364,7 +360,7 @@ function parseCsvRows(csvText) {
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (ch === ',' && !inQuotes) {
+    } else if (ch === delimiter && !inQuotes) {
       row.push(cell.trim());
       cell = '';
     } else if ((ch === '\n' || (ch === '\r' && next === '\n')) && !inQuotes) {
@@ -385,28 +381,33 @@ function parseCsvRows(csvText) {
   return rows;
 }
 
-function parseFloCompetitorCell(rawCell) {
-  const clean = String(rawCell || '').trim();
-  if (!clean || /^bye$/i.test(clean)) {
-    return { name: 'Bye', school: '', isBye: true };
-  }
-  // Matches trailing "(School)" e.g. "Kyle Von Schmidt (Gettysburg)"
-  const match = clean.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
-  if (match) {
-    return {
-      name: match[1].trim(),
-      school: match[2].trim(),
-      isBye: false
-    };
-  }
-  return { name: clean, school: '', isBye: false };
+function normalizeFloWinType(rawWinType, rawResult) {
+  const wt = String(rawWinType || '').trim().toUpperCase().replace(/\s+/g, '');
+  const res = String(rawResult || '').trim().toUpperCase();
+
+  if (wt === 'BYE' || res === 'BYE') return 'BYE';
+  if (wt === 'NC' || res === 'NC') return 'NC';
+  if (wt === 'F' || wt === 'FALL' || wt === 'PIN') return 'F';
+  if (wt === 'TF' || wt === 'TECH' || wt === 'TF1.5') return 'TF';
+  if (wt === 'MD' || wt === 'MAJ') return 'MD';
+  if (wt === 'DEC' || wt === 'D' || wt === 'SV' || wt === 'TB' || wt === 'TB1' || wt === 'TB2') return 'DEC';
+  if (wt === 'MFOR' || wt === 'M-FOR' || wt === 'MFFL' || wt === 'MED') return 'M-FOR';
+  if (wt === 'FOR' || wt === 'FF') return 'FOR';
+  if (wt === 'DEF' || wt === 'INJ') return 'DEF';
+  if (wt === 'DQ') return 'DQ';
+
+  // Fallback: inspect Result string if Win Type column is blank
+  const prefixMatch = res.match(/^(DEC|MD|TF|FALL|F|M\s*FOR|MFFL|FOR|DEF|DQ|NC|BYE)\b/);
+  if (prefixMatch) return normalizeFloWinType(prefixMatch[1], '');
+  return 'DEC';
 }
 
-function parseFloResultCell(rawResult, w1, w2) {
-  const clean = String(rawResult || '').trim();
-  if (!clean || /^bye$/i.test(clean)) {
+function parseFloScoreAndTime(rawResult, rawWinType) {
+  const cleanResult = String(rawResult || '').trim();
+  const method = normalizeFloWinType(rawWinType, cleanResult);
+
+  if (method === 'BYE') {
     return {
-      winnerName: w1.isBye ? w2.name : w1.name,
       method: 'BYE',
       scoreDetail: 'BYE',
       winnerScore: 0,
@@ -417,9 +418,8 @@ function parseFloResultCell(rawResult, w1, w2) {
     };
   }
 
-  if (/^nc$/i.test(clean)) {
+  if (method === 'NC') {
     return {
-      winnerName: '',
       method: 'NC',
       scoreDetail: 'NC',
       winnerScore: 0,
@@ -430,52 +430,21 @@ function parseFloResultCell(rawResult, w1, w2) {
     };
   }
 
-  // Format: "<Winner Name> <METHOD> [Score] [Time] [OT]"
-  // Examples:
-  // "Kyle Von Schmidt DEC 4-2"
-  // "Noah Rice TF 18-0 3:58"
-  // "Owen Gable F 2:24"
-  // "Nolan Carroll DEC 8-6 SV"
-  // "Cooper Pontelandolfo M FOR"
-  // "Caleb Seyfert DEF"
-  // "Nolan Carroll FOR"
-  // "Bryce Manion DQ"
-  const methodRegex = /^(.*?)\s+(DEC|MD|TF|F|FALL|M\s*FOR|MFFL|FOR|DEF|DQ)\b(.*)$/i;
-  const m = clean.match(methodRegex);
+  // Strip any leading method token from Result if present (e.g. "TF 16-1 2:44" -> "16-1 2:44")
+  const strippedTail = cleanResult
+    .replace(/^(DEC|MD|TF|FALL|F|M\s*FOR|MFFL|FOR|DEF|DQ)\b\s*/i, '')
+    .trim();
 
-  let winnerName = '';
-  let method = 'DEC';
-  let tail = '';
-
-  if (m) {
-    winnerName = m[1].trim();
-    const rawMethod = m[2].toUpperCase().replace(/\s+/g, '');
-    if (rawMethod === 'FALL') method = 'F';
-    else if (rawMethod === 'MFOR' || rawMethod === 'MFFL') method = 'M-FOR';
-    else method = rawMethod;
-    tail = (m[3] || '').trim();
-  } else {
-    // Fallback: match against w1 or w2 prefix
-    if (w1.name && clean.toLowerCase().startsWith(w1.name.toLowerCase())) {
-      winnerName = w1.name;
-      tail = clean.slice(w1.name.length).trim();
-    } else if (w2.name && clean.toLowerCase().startsWith(w2.name.toLowerCase())) {
-      winnerName = w2.name;
-      tail = clean.slice(w2.name.length).trim();
-    }
-  }
-
-  const scoreMatch = tail.match(/(\d+)\s*-\s*(\d+)/);
+  const scoreMatch = strippedTail.match(/(\d+)\s*-\s*(\d+)/);
   const winnerScore = scoreMatch ? Number(scoreMatch[1]) : null;
   const loserScore = scoreMatch ? Number(scoreMatch[2]) : null;
 
-  const timeMatch = tail.match(/(\d+):(\d{2})/);
+  const timeMatch = strippedTail.match(/(\d+):(\d{2})/);
   const durationSec = timeMatch ? Number(timeMatch[1]) * 60 + Number(timeMatch[2]) : null;
 
-  const scoreDetail = tail ? `${method} ${tail}` : method;
+  const scoreDetail = strippedTail && strippedTail !== '0-0' ? `${method} ${strippedTail}` : method;
 
   return {
-    winnerName,
     method,
     scoreDetail,
     winnerScore,
@@ -521,56 +490,72 @@ function inferPlacementFromRound(roundName, isWin) {
 
 function parseFloWrestlingTournamentCsv(csvText, options = {}) {
   const { targetSchool = 'Gettysburg', allRoster = [] } = options;
-  const rows = parseCsvRows(csvText);
+  const rows = parseDelimitedRows(csvText);
   if (rows.length < 2) {
     return { schools: [], bouts: [], wrestlerBoxes: [], totalCsvRows: 0 };
   }
 
-  const header = rows[0].map((h) => h.toLowerCase().trim());
+  // Locate header row dynamically
+  let headerRowIndex = rows.findIndex((r) => {
+    const lower = r.map((c) => c.toLowerCase().trim());
+    return (
+      lower.some((c) => c === 'weight' || c === 'weight class') &&
+      lower.some((c) => c === 'result')
+    );
+  });
+  if (headerRowIndex === -1) headerRowIndex = 0;
+
+  const header = rows[headerRowIndex].map((h) => h.toLowerCase().trim());
   const colIdx = {
+    date: header.findIndex((h) => h === 'date'),
     weight: header.findIndex((h) => h === 'weight' || h.includes('weight')),
-    round: header.findIndex((h) => h.includes('round')),
-    bout: header.findIndex((h) => h.includes('bout')),
-    winner: header.findIndex((h) => h.includes('winning wrestler') || h === 'winner'),
-    loser: header.findIndex((h) => h.includes('losing wrestler') || h === 'loser'),
-    w1: header.findIndex((h) => h.includes('wrestler 1') || h === 'wrestler1'),
-    w2: header.findIndex((h) => h.includes('wrestler 2') || h === 'wrestler2'),
-    result: header.findIndex((h) => h.includes('result'))
+    round: header.findIndex((h) => h === 'round' || h.includes('round')),
+    winner: header.findIndex((h) => h === 'winning wrestler' || h === 'winner'),
+    winningTeam: header.findIndex((h) => h === 'winning team' || h === 'winner team'),
+    result: header.findIndex((h) => h === 'result'),
+    winType: header.findIndex((h) => h === 'win type' || h === 'method' || h === 'type'),
+    loser: header.findIndex((h) => h === 'losing wrestler' || h === 'loser'),
+    losingTeam: header.findIndex((h) => h === 'losing team' || h === 'loser team'),
+    event: header.findIndex((h) => h === 'event' || h === 'tournament')
   };
 
-  const isWinnerLoserFormat = colIdx.winner !== -1 && colIdx.loser !== -1;
-  const isW1W2Format = colIdx.w1 !== -1 && colIdx.w2 !== -1;
-
-  if (colIdx.weight === -1 || colIdx.result === -1 || (!isWinnerLoserFormat && !isW1W2Format)) {
+  if (
+    colIdx.weight === -1 ||
+    colIdx.winner === -1 ||
+    colIdx.loser === -1 ||
+    colIdx.result === -1
+  ) {
     throw new Error(
-      'CSV headers must include Weight (or Weight Class), Result, and either Winning Wrestler / Losing Wrestler or Wrestler 1 / Wrestler 2.'
+      `CSV headers must include Weight, Winning Wrestler, Result, and Losing Wrestler. Detected headers: [${rows[headerRowIndex].join(' | ')}]`
     );
   }
 
   const schoolSet = new Set();
   const rawRecords = [];
 
-  for (let i = 1; i < rows.length; i++) {
+  for (let i = headerRowIndex + 1; i < rows.length; i++) {
     const r = rows[i];
     const weight = normalizeWeightValue(r[colIdx.weight]);
-    const round = colIdx.round >= 0 ? r[colIdx.round] || '' : '';
-    const boutNum = colIdx.bout >= 0 ? r[colIdx.bout] || '' : '';
+    const round = colIdx.round >= 0 ? (r[colIdx.round] || '').trim() : '';
+    const rawWinType = colIdx.winType >= 0 ? (r[colIdx.winType] || '').trim() : '';
+    const rawResult = (r[colIdx.result] || '').trim();
 
-    const c1 = parseFloCompetitorCell(r[isWinnerLoserFormat ? colIdx.winner : colIdx.w1]);
-    const c2 = parseFloCompetitorCell(r[isWinnerLoserFormat ? colIdx.loser : colIdx.w2]);
-    const res = parseFloResultCell(r[colIdx.result], c1, c2);
+    const winName = (r[colIdx.winner] || '').trim();
+    const winTeam = colIdx.winningTeam >= 0 ? (r[colIdx.winningTeam] || '').trim() : '';
+    const loseName = (r[colIdx.loser] || '').trim();
+    const loseTeam = colIdx.losingTeam >= 0 ? (r[colIdx.losingTeam] || '').trim() : '';
 
-    if (c1.school) schoolSet.add(c1.school);
-    if (c2.school) schoolSet.add(c2.school);
+    if (winTeam) schoolSet.add(winTeam);
+    if (loseTeam) schoolSet.add(loseTeam);
+
+    const parsedRes = parseFloScoreAndTime(rawResult, rawWinType);
 
     rawRecords.push({
       weight,
       round,
-      boutNum,
-      c1,
-      c2,
-      res,
-      isWinnerLoserFormat
+      winner: { name: winName, school: winTeam, isBye: !winName || /^bye$/i.test(winName) },
+      loser: { name: loseName, school: loseTeam, isBye: !loseName || /^bye$/i.test(loseName) },
+      res: parsedRes
     });
   }
 
@@ -579,8 +564,8 @@ function parseFloWrestlingTournamentCsv(csvText, options = {}) {
 
   for (const rec of rawRecords) {
     const sides = [
-      { me: rec.c1, opp: rec.c2, isExplicitWinner: rec.isWinnerLoserFormat },
-      { me: rec.c2, opp: rec.c1, isExplicitWinner: false }
+      { me: rec.winner, opp: rec.loser, isWinnerRow: true },
+      { me: rec.loser, opp: rec.winner, isWinnerRow: false }
     ];
 
     for (const side of sides) {
@@ -600,25 +585,15 @@ function parseFloWrestlingTournamentCsv(csvText, options = {}) {
       let ptsFor = 0;
       let ptsAgainst = 0;
 
-      if (side.opp.isBye || rec.res.isBye) {
+      if (rec.res.isBye || side.opp.isBye) {
         resultCode = 'BYE';
       } else if (rec.res.isNoContest) {
         resultCode = 'NC';
       } else {
-        let isWin = false;
-        if (rec.isWinnerLoserFormat) {
-          isWin = side.isExplicitWinner;
-        } else {
-          const winnerNorm = normalizePersonKey(rec.res.winnerName);
-          const meNorm = normalizePersonKey(side.me.name);
-          isWin =
-            winnerNorm === meNorm ||
-            (winnerNorm && meNorm && (winnerNorm.includes(meNorm) || meNorm.includes(winnerNorm)));
-        }
-        resultCode = isWin ? 'W' : 'L';
+        resultCode = side.isWinnerRow ? 'W' : 'L';
         if (rec.res.winnerScore !== null && rec.res.loserScore !== null) {
-          ptsFor = isWin ? rec.res.winnerScore : rec.res.loserScore;
-          ptsAgainst = isWin ? rec.res.loserScore : rec.res.winnerScore;
+          ptsFor = side.isWinnerRow ? rec.res.winnerScore : rec.res.loserScore;
+          ptsAgainst = side.isWinnerRow ? rec.res.loserScore : rec.res.winnerScore;
         }
       }
 
@@ -631,12 +606,12 @@ function parseFloWrestlingTournamentCsv(csvText, options = {}) {
         weight: rec.weight,
         round: rec.round,
         roundOrder: getTournamentRoundOrder(rec.round),
-        boutNumber: rec.boutNum,
+        boutNumber: '',
         athleteId,
         wrestlerName: canonicalWrestlerName,
         rawWrestlerName: side.me.name,
         identityStatus: identity.matchType,
-        opponentName: side.opp.isBye ? 'Bye' : side.opp.name,
+        opponentName: side.opp.isBye || rec.res.isBye ? 'Bye' : side.opp.name,
         opponentSchool: side.opp.school || '',
         result: resultCode,
         method: rec.res.method,
@@ -694,11 +669,13 @@ function parseFloWrestlingTournamentCsv(csvText, options = {}) {
     }))
     .sort((a, b) => Number(a.weight) - Number(b.weight) || a.wrestlerName.localeCompare(b.wrestlerName));
 
+  const availableSchools = Array.from(schoolSet).sort((a, b) => a.localeCompare(b));
+
   return {
-    schools: Array.from(schoolSet).sort((a, b) => a.localeCompare(b)),
+    schools: availableSchools,
     bouts: emittedBouts,
     wrestlerBoxes,
-    totalCsvRows: rows.length - 1
+    totalCsvRows: rows.length - (headerRowIndex + 1)
   };
 }
 
@@ -3915,6 +3892,9 @@ function MatchIngestionSection({
                   onChange={(e) => setTargetSchool(e.target.value)}
                   className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs font-bold"
                 >
+                  {!parsedPreview.schools.some(
+                    (s) => s.toLowerCase() === targetSchool.toLowerCase()
+                  ) && <option value={targetSchool}>{targetSchool}</option>}
                   {parsedPreview.schools.map((sch) => (
                     <option key={sch} value={sch}>
                       {sch}
@@ -3933,13 +3913,13 @@ function MatchIngestionSection({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                Or Paste Raw Flo CSV Text
+                Or Paste Raw Flo CSV / Tabular Text
               </label>
               <textarea
                 rows={5}
                 value={csvRawText}
                 onChange={(e) => setCsvRawText(e.target.value)}
-                placeholder="Weight Class,Round,Bout,Wrestler 1,Wrestler 2,Result..."
+                placeholder="Date,Weight,Round,Winning Wrestler,Winning Team,Result,Win Type,Losing Wrestler,Losing Team,City,State,Event..."
                 className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-[11px] font-mono whitespace-pre overflow-x-auto"
               />
             </div>
