@@ -673,6 +673,50 @@ function extractScoringTelemetry(lines) {
   return { td, rv, esc, nf };
 }
 
+function parsePeriodByPeriodSequence(lines) {
+  // Parse TrackWrestling Print Score Sheet scoring lines into Period 1, 2, 3 (and OT)
+  // Top/left wrestler actions start flush-left; bottom/right wrestler actions are indented or tab-separated.
+  const periods = [
+    { label: 'Period 1', top: [], bot: [] },
+    { label: 'Period 2', top: [], bot: [] },
+    { label: 'Period 3', top: [], bot: [] }
+  ];
+
+  const nonBlank = lines.filter((l) => l && l.trim().length > 0);
+  if (!nonBlank.length) return periods;
+
+  let currentPeriod = 0;
+  nonBlank.forEach((rawLine, idx) => {
+    const trimmed = rawLine.trim();
+    // Period 2 & Period 3 typically begin when a wrestler takes choice ("Bot", "Top", "Neu", "Def")
+    if (
+      idx > 0 &&
+      /^(Bot|Top|Neu|Def)\b/i.test(trimmed) &&
+      currentPeriod < 2
+    ) {
+      currentPeriod++;
+    }
+
+    const hasLeadingSpace = /^\s+/.test(rawLine);
+    const segments = rawLine.split(/\t+|\s{2,}/).filter((s) => s.trim().length > 0);
+
+    if (segments.length >= 2) {
+      segments.forEach((seg, sIdx) => {
+        const toks = seg.trim().split(/\s+/);
+        const isBot = hasLeadingSpace ? sIdx % 2 === 0 : sIdx % 2 === 1;
+        if (isBot) periods[currentPeriod].bot.push(...toks);
+        else periods[currentPeriod].top.push(...toks);
+      });
+    } else if (segments.length === 1) {
+      const toks = segments[0].trim().split(/\s+/);
+      if (hasLeadingSpace) periods[currentPeriod].bot.push(...toks);
+      else periods[currentPeriod].top.push(...toks);
+    }
+  });
+
+  return periods;
+}
+
 function parseTrackDualResultLine(resLine) {
   const s = String(resLine || '').trim();
   const timeMatch = s.match(/(\d{1,2}:\d{2})/);
@@ -883,6 +927,7 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
     }
 
     const telemetry = extractScoringTelemetry(scoringLines);
+    const periodLog = parsePeriodByPeriodSequence(scoringLines);
     const identity = resolveAthleteIdentity(ourName, allRoster);
     const canonicalName = identity.athlete?.name || ourName;
     const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
@@ -910,7 +955,12 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
       td: outcome === 'W' ? telemetry.td : 0,
       rv: outcome === 'W' ? telemetry.rv : 0,
       esc: outcome === 'W' ? telemetry.esc : 0,
-      nf: outcome === 'W' ? telemetry.nf : 0
+      nf: outcome === 'W' ? telemetry.nf : 0,
+      periodLog: periodLog.map((p) => ({
+        label: p.label,
+        ourActions: gettIsTop ? p.top : p.bot,
+        oppActions: gettIsTop ? p.bot : p.top
+      }))
     });
   });
 
@@ -1904,7 +1954,8 @@ export default function App() {
         td: b.td || 0,
         rv: b.rv || 0,
         esc: b.esc || 0,
-        nf: b.nf || 0
+        nf: b.nf || 0,
+        periodLog: Array.isArray(b.periodLog) ? b.periodLog : []
       };
       batch.set(doc(db, BOUTS_COLLECTION, boutId), docObj, { merge: true });
       return docObj;
@@ -2664,13 +2715,57 @@ function buildDualBoxScoreOutputs(comp, eventBouts, visualOpts = {}) {
             )})</span> over ${lBadge}${escapeHtmlStr(
               r.loserName
             )} <span style="color:#64748b;">(${escapeHtmlStr(r.loserTeam)})</span>`;
+      const pLog = Array.isArray(r.periodLog) && r.periodLog.length
+        ? r.periodLog
+        : [
+            { label: 'Period 1', ourActions: [], oppActions: [] },
+            { label: 'Period 2', ourActions: [], oppActions: [] },
+            { label: 'Period 3', ourActions: [], oppActions: [] }
+          ];
+      const hasAnyPeriodTokens = pLog.some(
+        (p) => (p.ourActions && p.ourActions.length) || (p.oppActions && p.oppActions.length)
+      );
       const breakdownHtml =
-        r.method !== 'FOR' && (r.td || r.rv || r.esc || r.nf)
-          ? `<details style="margin-top:4px;font-size:11px;color:#475569;"><summary style="cursor:pointer;font-weight:700;color:#002F6C;">Scoresheet Breakdown</summary><div style="padding:4px 0 2px 0;">GC Scoring Actions &mdash; TD: <strong>${
-              r.td || 0
-            }</strong> | Rev: <strong>${r.rv || 0}</strong> | Esc: <strong>${
-              r.esc || 0
-            }</strong> | NF: <strong>${r.nf || 0}</strong></div></details>`
+        r.method !== 'FOR' && hasAnyPeriodTokens
+          ? `<details style="margin-top:5px;font-size:11px;color:#334155;">` +
+            `<summary style="cursor:pointer;font-weight:700;color:#002F6C;">Scoresheet Breakdown (Period-by-Period)</summary>` +
+            `<table style="width:100%;border-collapse:collapse;margin-top:5px;font-size:11px;border:1px solid #cbd5e1;background:#ffffff;">` +
+            `<thead><tr style="background:#f1f5f9;color:#1e293b;">` +
+            `<th style="padding:4px 6px;text-align:left;border-bottom:1px solid #cbd5e1;">Wrestler</th>` +
+            pLog
+              .map(
+                (p) =>
+                  `<th style="padding:4px 6px;text-align:left;border-bottom:1px solid #cbd5e1;">${escapeHtmlStr(
+                    p.label
+                  )}</th>`
+              )
+              .join('') +
+            `</tr></thead><tbody>` +
+            `<tr style="border-bottom:1px solid #e2e8f0;">` +
+            `<td style="padding:4px 6px;font-weight:700;white-space:nowrap;">${gcBadgeHtml}${escapeHtmlStr(
+              r.wrestlerName
+            )}</td>` +
+            pLog
+              .map(
+                (p) =>
+                  `<td style="padding:4px 6px;font-family:monospace;">${escapeHtmlStr(
+                    (p.ourActions || []).join(' ') || '—'
+                  )}</td>`
+              )
+              .join('') +
+            `</tr><tr>` +
+            `<td style="padding:4px 6px;font-weight:700;white-space:nowrap;">${oppBadgeHtml}${escapeHtmlStr(
+              r.opponentName
+            )}</td>` +
+            pLog
+              .map(
+                (p) =>
+                  `<td style="padding:4px 6px;font-family:monospace;">${escapeHtmlStr(
+                    (p.oppActions || []).join(' ') || '—'
+                  )}</td>`
+              )
+              .join('') +
+            `</tr></tbody></table></details>`
           : '';
       return [
         `      <tr style="background:${rowBg};border-bottom:1px solid #e2e8f0;">`,
@@ -3425,70 +3520,106 @@ function EventBoxScoresSection({
                                       <td />
                                       <td colSpan={4} className="px-3 py-3">
                                         <div className="bg-white rounded-lg border border-slate-200 p-3 space-y-2.5 shadow-xs">
-                                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-                                                <span
-                                                  className="h-3 w-3 rounded-xs inline-block border border-black/15"
-                                                  style={{ backgroundColor: r.winnerColor }}
-                                                />
-                                                {r.winnerName} ({r.winnerTeam})
-                                              </span>
-                                              <span className="text-[11px] font-bold text-slate-400">
-                                                def.
-                                              </span>
-                                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                                                <span
-                                                  className="h-3 w-3 rounded-xs inline-block border border-black/15"
-                                                  style={{ backgroundColor: r.loserColor }}
-                                                />
-                                                {r.loserName} ({r.loserTeam})
-                                              </span>
-                                            </div>
-                                            <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                                              Team Pts: +{r.teamPtsFor || 0} GC / +
-                                              {r.teamPtsAgainst || 0} OPP
-                                            </span>
-                                          </div>
-
                                           {r.method === 'FOR' ? (
                                             <div className="text-[11px] text-slate-500 italic">
                                               Forfeit victory — no mat scoring breakdown recorded.
                                             </div>
                                           ) : (
-                                            <div className="grid grid-cols-4 gap-2 text-center">
-                                              <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
-                                                <div className="text-[10px] font-bold uppercase text-slate-500">
-                                                  Takedowns
-                                                </div>
-                                                <div className="text-sm font-black text-slate-900">
-                                                  {r.td || 0}
-                                                </div>
-                                              </div>
-                                              <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
-                                                <div className="text-[10px] font-bold uppercase text-slate-500">
-                                                  Reversals
-                                                </div>
-                                                <div className="text-sm font-black text-slate-900">
-                                                  {r.rv || 0}
-                                                </div>
-                                              </div>
-                                              <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
-                                                <div className="text-[10px] font-bold uppercase text-slate-500">
-                                                  Escapes
-                                                </div>
-                                                <div className="text-sm font-black text-slate-900">
-                                                  {r.esc || 0}
-                                                </div>
-                                              </div>
-                                              <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
-                                                <div className="text-[10px] font-bold uppercase text-slate-500">
-                                                  Nearfall
-                                                </div>
-                                                <div className="text-sm font-black text-slate-900">
-                                                  {r.nf || 0}
-                                                </div>
-                                              </div>
+                                            <div className="overflow-x-auto border border-slate-200 rounded-md">
+                                              <table className="w-full text-[11px] border-collapse">
+                                                <thead>
+                                                  <tr className="bg-slate-100 text-slate-700 uppercase border-b border-slate-200">
+                                                    <th className="py-1.5 px-2.5 text-left font-extrabold">
+                                                      Wrestler
+                                                    </th>
+                                                    {(r.periodLog && r.periodLog.length
+                                                      ? r.periodLog
+                                                      : [
+                                                          {
+                                                            label: 'Period 1',
+                                                            ourActions: [],
+                                                            oppActions: []
+                                                          },
+                                                          {
+                                                            label: 'Period 2',
+                                                            ourActions: [],
+                                                            oppActions: []
+                                                          },
+                                                          {
+                                                            label: 'Period 3',
+                                                            ourActions: [],
+                                                            oppActions: []
+                                                          }
+                                                        ]
+                                                    ).map((p) => (
+                                                      <th
+                                                        key={p.label}
+                                                        className="py-1.5 px-2.5 text-left font-extrabold"
+                                                      >
+                                                        {p.label}
+                                                      </th>
+                                                    ))}
+                                                  </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-200">
+                                                  <tr>
+                                                    <td className="py-2 px-2.5 font-extrabold text-slate-900 whitespace-nowrap">
+                                                      <span className="inline-flex items-center gap-1.5">
+                                                        <span
+                                                          className="h-3 w-3 rounded-xs inline-block border border-black/15 shrink-0"
+                                                          style={{ backgroundColor: dualBox.gcColor }}
+                                                        />
+                                                        {r.wrestlerName} (GC)
+                                                      </span>
+                                                    </td>
+                                                    {(r.periodLog && r.periodLog.length
+                                                      ? r.periodLog
+                                                      : [
+                                                          { label: 'Period 1', ourActions: [] },
+                                                          { label: 'Period 2', ourActions: [] },
+                                                          { label: 'Period 3', ourActions: [] }
+                                                        ]
+                                                    ).map((p) => (
+                                                      <td
+                                                        key={p.label}
+                                                        className="py-2 px-2.5 font-mono text-slate-800"
+                                                      >
+                                                        {p.ourActions && p.ourActions.length
+                                                          ? p.ourActions.join(' ')
+                                                          : '—'}
+                                                      </td>
+                                                    ))}
+                                                  </tr>
+                                                  <tr>
+                                                    <td className="py-2 px-2.5 font-bold text-slate-800 whitespace-nowrap">
+                                                      <span className="inline-flex items-center gap-1.5">
+                                                        <span
+                                                          className="h-3 w-3 rounded-xs inline-block border border-black/15 shrink-0"
+                                                          style={{ backgroundColor: dualBox.oppColor }}
+                                                        />
+                                                        {r.opponentName} ({dualBox.oppDisplay})
+                                                      </span>
+                                                    </td>
+                                                    {(r.periodLog && r.periodLog.length
+                                                      ? r.periodLog
+                                                      : [
+                                                          { label: 'Period 1', oppActions: [] },
+                                                          { label: 'Period 2', oppActions: [] },
+                                                          { label: 'Period 3', oppActions: [] }
+                                                        ]
+                                                    ).map((p) => (
+                                                      <td
+                                                        key={p.label}
+                                                        className="py-2 px-2.5 font-mono text-slate-800"
+                                                      >
+                                                        {p.oppActions && p.oppActions.length
+                                                          ? p.oppActions.join(' ')
+                                                          : '—'}
+                                                      </td>
+                                                    ))}
+                                                  </tr>
+                                                </tbody>
+                                              </table>
                                             </div>
                                           )}
                                         </div>
@@ -3544,33 +3675,89 @@ function EventBoxScoresSection({
                                         <tr className="bg-amber-50/70">
                                           <td />
                                           <td colSpan={2} className="px-3 py-2.5">
-                                            <div className="bg-white rounded-lg border border-amber-200 p-2.5 space-y-2">
-                                              <div className="flex flex-wrap items-center gap-2 text-xs">
-                                                <span className="inline-flex items-center gap-1.5 font-extrabold text-slate-900">
-                                                  <span
-                                                    className="h-3 w-3 rounded-xs inline-block border border-black/15"
-                                                    style={{ backgroundColor: r.winnerColor }}
-                                                  />
-                                                  {r.winnerName} ({r.winnerTeam})
-                                                </span>
-                                                <span className="text-slate-400 font-bold">
-                                                  def.
-                                                </span>
-                                                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
-                                                  <span
-                                                    className="h-3 w-3 rounded-xs inline-block border border-black/15"
-                                                    style={{ backgroundColor: r.loserColor }}
-                                                  />
-                                                  {r.loserName} ({r.loserTeam})
-                                                </span>
-                                              </div>
-                                              <div className="text-[11px] text-slate-600">
-                                                Scoring Breakdown &mdash; TD:{' '}
-                                                <strong>{r.td || 0}</strong> &bull; Rev:{' '}
-                                                <strong>{r.rv || 0}</strong> &bull; Esc:{' '}
-                                                <strong>{r.esc || 0}</strong> &bull; NF:{' '}
-                                                <strong>{r.nf || 0}</strong>
-                                              </div>
+                                            <div className="overflow-x-auto bg-white rounded-lg border border-amber-200">
+                                              <table className="w-full text-[11px] border-collapse">
+                                                <thead>
+                                                  <tr className="bg-amber-100/60 text-amber-950 uppercase border-b border-amber-200">
+                                                    <th className="py-1 px-2 text-left font-extrabold">
+                                                      Wrestler
+                                                    </th>
+                                                    {(r.periodLog && r.periodLog.length
+                                                      ? r.periodLog
+                                                      : [
+                                                          { label: 'Period 1', ourActions: [] },
+                                                          { label: 'Period 2', ourActions: [] },
+                                                          { label: 'Period 3', ourActions: [] }
+                                                        ]
+                                                    ).map((p) => (
+                                                      <th
+                                                        key={p.label}
+                                                        className="py-1 px-2 text-left font-extrabold"
+                                                      >
+                                                        {p.label}
+                                                      </th>
+                                                    ))}
+                                                  </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-amber-100">
+                                                  <tr>
+                                                    <td className="py-1.5 px-2 font-extrabold text-slate-900 whitespace-nowrap">
+                                                      <span className="inline-flex items-center gap-1.5">
+                                                        <span
+                                                          className="h-3 w-3 rounded-xs inline-block border border-black/15 shrink-0"
+                                                          style={{ backgroundColor: dualBox.gcColor }}
+                                                        />
+                                                        {r.wrestlerName} (GC)
+                                                      </span>
+                                                    </td>
+                                                    {(r.periodLog && r.periodLog.length
+                                                      ? r.periodLog
+                                                      : [
+                                                          { label: 'Period 1', ourActions: [] },
+                                                          { label: 'Period 2', ourActions: [] },
+                                                          { label: 'Period 3', ourActions: [] }
+                                                        ]
+                                                    ).map((p) => (
+                                                      <td
+                                                        key={p.label}
+                                                        className="py-1.5 px-2 font-mono text-slate-800"
+                                                      >
+                                                        {p.ourActions && p.ourActions.length
+                                                          ? p.ourActions.join(' ')
+                                                          : '—'}
+                                                      </td>
+                                                    ))}
+                                                  </tr>
+                                                  <tr>
+                                                    <td className="py-1.5 px-2 font-bold text-slate-800 whitespace-nowrap">
+                                                      <span className="inline-flex items-center gap-1.5">
+                                                        <span
+                                                          className="h-3 w-3 rounded-xs inline-block border border-black/15 shrink-0"
+                                                          style={{ backgroundColor: dualBox.oppColor }}
+                                                        />
+                                                        {r.opponentName} ({dualBox.oppDisplay})
+                                                      </span>
+                                                    </td>
+                                                    {(r.periodLog && r.periodLog.length
+                                                      ? r.periodLog
+                                                      : [
+                                                          { label: 'Period 1', oppActions: [] },
+                                                          { label: 'Period 2', oppActions: [] },
+                                                          { label: 'Period 3', oppActions: [] }
+                                                        ]
+                                                    ).map((p) => (
+                                                      <td
+                                                        key={p.label}
+                                                        className="py-1.5 px-2 font-mono text-slate-800"
+                                                      >
+                                                        {p.oppActions && p.oppActions.length
+                                                          ? p.oppActions.join(' ')
+                                                          : '—'}
+                                                      </td>
+                                                    ))}
+                                                  </tr>
+                                                </tbody>
+                                              </table>
                                             </div>
                                           </td>
                                         </tr>
