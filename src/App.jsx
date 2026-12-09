@@ -923,6 +923,138 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
 }
 
 // ============================================================================
+// 2C. TRACKWRESTLING TOURNAMENT PRINT SCORE SHEET ENRICHMENT PARSER
+// ============================================================================
+function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEventBouts = [] }) {
+  const rawLines = String(rawText || '')
+    .replace(/\r/g, '')
+    .split('\n');
+
+  const weightHeaders = [];
+  rawLines.forEach((line, idx) => {
+    const m = line.trim().match(/^(125|133|141|149|157|165|174|184|197|285)$/);
+    if (m) {
+      weightHeaders.push({ lineIdx: idx, weight: m[1] });
+    }
+  });
+
+  if (!weightHeaders.length) {
+    return {
+      error:
+        'Could not find any weight class headers (125–285) in the pasted TrackWrestling Tournament Print Score Sheet.'
+    };
+  }
+
+  const parsedEntries = [];
+
+  weightHeaders.forEach((wh, bIdx) => {
+    const startIdx = wh.lineIdx + 1;
+    const endIdx =
+      bIdx + 1 < weightHeaders.length ? weightHeaders[bIdx + 1].lineIdx : rawLines.length;
+    const blockLines = rawLines.slice(startIdx, endIdx);
+
+    let cursor = blockLines.length - 1;
+    while (cursor >= 0 && !blockLines[cursor].trim()) cursor--;
+    const resultRaw = cursor >= 0 ? blockLines[cursor].trim() : '';
+    const bodyLines = blockLines.slice(0, Math.max(0, cursor));
+
+    if (/^bye$/i.test(resultRaw) || /^nc$/i.test(resultRaw)) {
+      return;
+    }
+
+    const nonEmpty = bodyLines.map((l) => l.trim()).filter(Boolean);
+    if (nonEmpty.length < 2) return;
+
+    const topName = nonEmpty[0];
+    const botName = nonEmpty[1];
+    const scoringLines = bodyLines.slice(2);
+
+    const topId = resolveAthleteIdentity(topName, allRoster);
+    const botId = resolveAthleteIdentity(botName, allRoster);
+
+    let ourSide = null;
+    if (topId.athlete && !botId.athlete) ourSide = 'top';
+    else if (botId.athlete && !topId.athlete) ourSide = 'bot';
+    else {
+      // Fallback: check against wrestlers already imported in FloWrestling CSV for this tournament
+      const topNorm = normalizePersonKey(topName);
+      const botNorm = normalizePersonKey(botName);
+      const inEventTop = existingEventBouts.some(
+        (b) => normalizePersonKey(b.wrestlerName) === topNorm
+      );
+      const inEventBot = existingEventBouts.some(
+        (b) => normalizePersonKey(b.wrestlerName) === botNorm
+      );
+      if (inEventTop && !inEventBot) ourSide = 'top';
+      else if (inEventBot && !inEventTop) ourSide = 'bot';
+    }
+
+    if (!ourSide) return;
+
+    // In TrackWrestling Tournament Print Score Sheets, the winning wrestler is listed first (top)
+    const outcome = ourSide === 'top' ? 'W' : 'L';
+    const ourRawName = ourSide === 'top' ? topName : botName;
+    const oppRawName = ourSide === 'top' ? botName : topName;
+    const identity = ourSide === 'top' ? topId : botId;
+    const canonicalName = identity.athlete?.name || ourRawName;
+    const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+
+    const parsedRes = parseTrackDualResultLine(resultRaw);
+    const telemetry = extractScoringTelemetry(scoringLines);
+
+    parsedEntries.push({
+      weight: wh.weight,
+      athleteId,
+      wrestlerName: canonicalName,
+      opponentName: oppRawName,
+      result: outcome,
+      method: parsedRes.method,
+      scoreDetail: parsedRes.scoreDetail,
+      td: outcome === 'W' ? telemetry.td : 0,
+      rv: outcome === 'W' ? telemetry.rv : 0,
+      esc: outcome === 'W' ? telemetry.esc : 0,
+      nf: outcome === 'W' ? telemetry.nf : 0
+    });
+  });
+
+  // Match each parsed TrackWrestling bout to an existing FloWrestling CSV bout for this tournament
+  const usedBoutIds = new Set();
+  const matchedPairs = parsedEntries.map((entry) => {
+    const oppNorm = normalizePersonKey(entry.opponentName);
+    const oppParts = oppNorm.split(' ');
+    const oppLast = oppParts[oppParts.length - 1] || '';
+
+    const candidate = existingEventBouts.find((b) => {
+      if (usedBoutIds.has(b.id)) return false;
+      if (String(b.weight) !== String(entry.weight)) return false;
+      if (b.athleteId !== entry.athleteId && normalizePersonKey(b.wrestlerName) !== normalizePersonKey(entry.wrestlerName)) {
+        return false;
+      }
+      if (b.result !== entry.result) return false;
+      const bOppNorm = normalizePersonKey(b.opponentName);
+      if (bOppNorm === oppNorm) return true;
+      if (oppLast && bOppNorm.endsWith(oppLast)) return true;
+      return levenshtein(bOppNorm, oppNorm) <= 2;
+    });
+
+    if (candidate) {
+      usedBoutIds.add(candidate.id);
+    }
+
+    return {
+      ...entry,
+      matchedBout: candidate || null
+    };
+  });
+
+  return {
+    gettysburgEntries: matchedPairs,
+    matchedCount: matchedPairs.filter((m) => m.matchedBout).length,
+    unmatchedCount: matchedPairs.filter((m) => !m.matchedBout).length
+  };
+}
+
+// ============================================================================
 // 3. MAIN WRESTLING COMMAND CENTER APP (DEFAULT EXPORT)
 // ============================================================================
 export default function App() {
@@ -1582,6 +1714,56 @@ export default function App() {
     }
   }
 
+  // --- Phase 2C: Enrich Existing Tournament Bouts with TrackWrestling Score Sheet Telemetry ---
+  async function enrichTournamentBoutsWithTrack({ competition, matchedPairs }) {
+    const validPairs = matchedPairs.filter((p) => p.matchedBout);
+    if (!validPairs.length) return;
+
+    const batch = writeBatch(db);
+    const updatesById = new Map();
+
+    for (const pair of validPairs) {
+      const updated = {
+        ...pair.matchedBout,
+        td: pair.td,
+        rv: pair.rv,
+        esc: pair.esc,
+        nf: pair.nf,
+        trackEnriched: true
+      };
+      updatesById.set(updated.id, updated);
+      batch.set(doc(db, BOUTS_COLLECTION, updated.id), updated, { merge: true });
+    }
+
+    const updatedComp = {
+      ...competition,
+      trackTourneyEnriched: true
+    };
+    batch.set(doc(db, COMP_COLLECTION, competition.id), updatedComp, { merge: true });
+
+    const nextBouts = bouts.map((b) => updatesById.get(b.id) || b);
+    const nextComps = [...competitions.filter((c) => c.id !== competition.id), updatedComp].sort(
+      (a, b) => (a.date || '').localeCompare(b.date || '')
+    );
+
+    setBouts(nextBouts);
+    setCompetitions(nextComps);
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+
+    try {
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(
+        `Merged TrackWrestling scoring telemetry (TD/R/E/NF) onto ${validPairs.length} bouts in ${competition.name}.`
+      );
+    } catch (err) {
+      console.error('[mwrest] Track tournament enrich error:', err);
+      setCloudStatus('error');
+      setStatusBanner(`Merged locally (Firestore error: ${err?.message})`);
+    }
+  }
+
   // --- Phase 2B: Save TrackWrestling Dual Print Score Sheet Bouts ---
   async function saveTrackDualBouts({ competition, parsedBouts, teamScoreUs, teamScoreOpp }) {
     const priorForDual = bouts.filter((b) => b.competitionId === competition.id);
@@ -1956,6 +2138,7 @@ export default function App() {
             allRoster={roster}
             existingBouts={bouts}
             onSaveFloTournament={saveFloTournamentBouts}
+            onEnrichTournamentTrack={enrichTournamentBoutsWithTrack}
             onSaveTrackDual={saveTrackDualBouts}
             onGoToSchedule={() => {
               setMasterSection('schedule');
@@ -3877,6 +4060,7 @@ function MatchIngestionSection({
   allRoster,
   existingBouts,
   onSaveFloTournament,
+  onEnrichTournamentTrack,
   onSaveTrackDual,
   onGoToSchedule
 }) {
@@ -3941,6 +4125,10 @@ function MatchIngestionSection({
   const [parseError, setParseError] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // --- TrackWrestling Tournament Score Sheet Enrichment State ---
+  const [trackTourneyRawText, setTrackTourneyRawText] = useState('');
+  const [enrichingTrack, setEnrichingTrack] = useState(false);
+
   const activeComp = useMemo(
     () => tournaments.find((t) => t.id === selectedCompId) || tournaments[0] || null,
     [tournaments, selectedCompId]
@@ -3952,8 +4140,15 @@ function MatchIngestionSection({
       setTourneyTeamPts(
         activeComp.tournamentTeamPts != null ? String(activeComp.tournamentTeamPts) : ''
       );
+      setTrackTourneyRawText('');
     }
   }, [activeComp?.id]);
+
+  const savedEventBouts = useMemo(() => {
+    const targetId = ingestMode === 'dual' ? activeDual?.id : activeComp?.id;
+    if (!targetId) return [];
+    return existingBouts.filter((b) => b.competitionId === targetId);
+  }, [existingBouts, ingestMode, activeDual, activeComp]);
 
   const parsedPreview = useMemo(() => {
     if (!csvRawText.trim()) return null;
@@ -3980,7 +4175,9 @@ function MatchIngestionSection({
   }
 
   async function handleCommitFloCsv() {
-    if (!activeComp || !parsedPreview || parsedPreview.error || !parsedPreview.bouts.length) return;
+    if (!activeComp || !parsedPreview || parsedPreview.error || !parsedPreview.bouts.length) {
+      return;
+    }
     setSaving(true);
     setParseError('');
     try {
@@ -3988,7 +4185,7 @@ function MatchIngestionSection({
         competition: activeComp,
         parsedBouts: parsedPreview.bouts,
         tournamentFinish: tourneyFinish.trim(),
-        tournamentTeamPts: tourneyTeamPts.trim()
+        tournamentTeamPts: tourneyTeamPts
       });
     } catch (err) {
       setParseError(err?.message || 'Failed to save bouts.');
@@ -3997,11 +4194,38 @@ function MatchIngestionSection({
     }
   }
 
-  const savedEventBouts = useMemo(() => {
-    const targetId = ingestMode === 'dual' ? activeDual?.id : activeComp?.id;
-    if (!targetId) return [];
-    return existingBouts.filter((b) => b.competitionId === targetId);
-  }, [existingBouts, ingestMode, activeDual, activeComp]);
+  const parsedTrackTourneyPreview = useMemo(() => {
+    if (!trackTourneyRawText.trim()) return null;
+    try {
+      return parseTrackTournamentScoreSheet(trackTourneyRawText, {
+        allRoster,
+        existingEventBouts: savedEventBouts
+      });
+    } catch (err) {
+      return { error: err?.message || 'Unable to parse TrackWrestling Tournament Score Sheet.' };
+    }
+  }, [trackTourneyRawText, allRoster, savedEventBouts]);
+
+  async function handleCommitTrackTourneyEnrich() {
+    if (
+      !activeComp ||
+      !parsedTrackTourneyPreview ||
+      parsedTrackTourneyPreview.error ||
+      !parsedTrackTourneyPreview.matchedCount
+    ) {
+      return;
+    }
+    setEnrichingTrack(true);
+    try {
+      await onEnrichTournamentTrack({
+        competition: activeComp,
+        matchedPairs: parsedTrackTourneyPreview.gettysburgEntries
+      });
+      setTrackTourneyRawText('');
+    } finally {
+      setEnrichingTrack(false);
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -4317,135 +4541,211 @@ function MatchIngestionSection({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT: CSV UPLOAD & SETTINGS */}
-          <div className="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-              1. Import FloWrestling CSV
-            </h2>
+          {/* LEFT: STEP 1 FLO CSV UPLOAD + STEP 2 TRACK SCORE SHEET ENRICHMENT */}
+          <div className="lg:col-span-4 space-y-4">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                1. Import FloWrestling CSV
+              </h2>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Target Tournament ({selectedSeason})
-              </label>
-              <select
-                value={activeComp?.id || ''}
-                onChange={(e) => setSelectedCompId(e.target.value)}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-bold text-slate-900"
-              >
-                {tournaments.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.date ? `${t.date} — ` : ''}
-                    {t.name} {t.floCsvImported ? `(${t.boutCount || 0} bouts)` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Team Finish (Optional)
+                  Target Tournament ({selectedSeason})
                 </label>
-                <input
-                  type="text"
-                  value={tourneyFinish}
-                  onChange={(e) => setTourneyFinish(e.target.value)}
-                  placeholder="e.g., 5th / 16"
-                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Team Pts (Optional)
-                </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={tourneyTeamPts}
-                  onChange={(e) => setTourneyTeamPts(e.target.value)}
-                  placeholder="e.g., 88.5"
-                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Upload FloWrestling CSV File
-              </label>
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                onChange={handleCsvFileUpload}
-                className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-bold file:bg-red-900 file:text-white hover:file:bg-red-800 cursor-pointer"
-              />
-              {csvFileName && (
-                <div className="text-[11px] text-emerald-700 font-semibold mt-1">
-                  Loaded: {csvFileName}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Team School Filter in CSV
-              </label>
-              {parsedPreview?.schools?.length > 0 ? (
                 <select
-                  value={targetSchool}
-                  onChange={(e) => setTargetSchool(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs font-bold"
+                  value={activeComp?.id || ''}
+                  onChange={(e) => setSelectedCompId(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-bold text-slate-900"
                 >
-                  {!parsedPreview.schools.some(
-                    (s) => s.toLowerCase() === targetSchool.toLowerCase()
-                  ) && <option value={targetSchool}>{targetSchool}</option>}
-                  {parsedPreview.schools.map((sch) => (
-                    <option key={sch} value={sch}>
-                      {sch}
+                  {tournaments.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.date ? `${t.date} — ` : ''}
+                      {t.name} {t.floCsvImported ? `(${t.boutCount || 0} bouts)` : ''}
                     </option>
                   ))}
                 </select>
-              ) : (
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Team Finish (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={tourneyFinish}
+                    onChange={(e) => setTourneyFinish(e.target.value)}
+                    placeholder="e.g., 5th / 16"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Team Pts (Optional)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={tourneyTeamPts}
+                    onChange={(e) => setTourneyTeamPts(e.target.value)}
+                    placeholder="e.g., 88.5"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Upload FloWrestling CSV File
+                </label>
                 <input
-                  type="text"
-                  value={targetSchool}
-                  onChange={(e) => setTargetSchool(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleCsvFileUpload}
+                  className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-bold file:bg-red-900 file:text-white hover:file:bg-red-800 cursor-pointer"
                 />
+                {csvFileName && (
+                  <div className="text-[11px] text-emerald-700 font-semibold mt-1">
+                    Loaded: {csvFileName}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Team School Filter in CSV
+                </label>
+                {parsedPreview?.schools?.length > 0 ? (
+                  <select
+                    value={targetSchool}
+                    onChange={(e) => setTargetSchool(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs font-bold"
+                  >
+                    {!parsedPreview.schools.some(
+                      (s) => s.toLowerCase() === targetSchool.toLowerCase()
+                    ) && <option value={targetSchool}>{targetSchool}</option>}
+                    {parsedPreview.schools.map((sch) => (
+                      <option key={sch} value={sch}>
+                        {sch}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={targetSchool}
+                    onChange={(e) => setTargetSchool(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Or Paste Raw Flo CSV / Tabular Text
+                </label>
+                <textarea
+                  rows={4}
+                  value={csvRawText}
+                  onChange={(e) => setCsvRawText(e.target.value)}
+                  placeholder="Date,Weight,Round,Winning Wrestler,Winning Team,Result,Win Type,Losing Wrestler,Losing Team,City,State,Event..."
+                  className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-[11px] font-mono whitespace-pre overflow-x-auto"
+                />
+              </div>
+
+              {(parseError || parsedPreview?.error) && (
+                <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-md p-2.5 text-xs">
+                  {parseError || parsedPreview.error}
+                </div>
               )}
+
+              <button
+                type="button"
+                disabled={
+                  saving || !parsedPreview || Boolean(parsedPreview.error) || !parsedPreview.bouts.length
+                }
+                onClick={handleCommitFloCsv}
+                className="w-full bg-red-900 hover:bg-red-800 disabled:opacity-40 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+              >
+                {saving
+                  ? 'Saving Tournament Bouts...'
+                  : `Save ${parsedPreview?.bouts?.length || 0} ${targetSchool} Bouts to Firestore`}
+              </button>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Or Paste Raw Flo CSV / Tabular Text
-              </label>
+            {/* STEP 2: ENRICH SAVED TOURNAMENT BOUTS WITH TRACKWRESTLING PRINT SCORE SHEET */}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                  2. Enrich with Track Score Sheet
+                </h2>
+                <span className="text-[10px] font-bold bg-amber-100 text-amber-900 px-2 py-0.5 rounded">
+                  TD / R / E / NF
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Paste the TrackWrestling Print Score Sheet for{' '}
+                <strong>{activeComp?.name || 'this tournament'}</strong> to attach Takedowns,
+                Reversals, Escapes, and Nearfalls onto your saved Flo CSV bouts (
+                {savedEventBouts.length} saved).
+              </p>
+
               <textarea
                 rows={5}
-                value={csvRawText}
-                onChange={(e) => setCsvRawText(e.target.value)}
-                placeholder="Date,Weight,Round,Winning Wrestler,Winning Team,Result,Win Type,Losing Wrestler,Losing Team,City,State,Event..."
-                className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-[11px] font-mono whitespace-pre overflow-x-auto"
+                value={trackTourneyRawText}
+                onChange={(e) => setTrackTourneyRawText(e.target.value)}
+                disabled={!savedEventBouts.length}
+                placeholder={
+                  savedEventBouts.length
+                    ? 'Paste TrackWrestling Tournament Print Score Sheet (Weight, Wrestlers, Period 1, Choice 1, Period 2, Choice 2, Period 3, Overtime..., Result)...'
+                    : 'Save Step 1 FloWrestling CSV bouts first to enable Track Score Sheet merging.'
+                }
+                className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-[11px] font-mono whitespace-pre overflow-x-auto disabled:bg-slate-100"
               />
+
+              {parsedTrackTourneyPreview?.error && (
+                <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-md p-2.5 text-xs">
+                  {parsedTrackTourneyPreview.error}
+                </div>
+              )}
+
+              {parsedTrackTourneyPreview && !parsedTrackTourneyPreview.error && (
+                <div className="bg-slate-50 border border-slate-200 rounded-md p-2.5 text-xs space-y-1">
+                  <div className="font-bold text-slate-800">
+                    Found {parsedTrackTourneyPreview.gettysburgEntries.length} Gettysburg bouts in
+                    print sheet:
+                  </div>
+                  <div className="text-emerald-700 font-semibold">
+                    &bull; {parsedTrackTourneyPreview.matchedCount} matched to saved Flo CSV bouts
+                  </div>
+                  {parsedTrackTourneyPreview.unmatchedCount > 0 && (
+                    <div className="text-amber-700 font-semibold">
+                      &bull; {parsedTrackTourneyPreview.unmatchedCount} unmatched (check roster
+                      aliases)
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={
+                  enrichingTrack ||
+                  !savedEventBouts.length ||
+                  !parsedTrackTourneyPreview ||
+                  Boolean(parsedTrackTourneyPreview.error) ||
+                  !parsedTrackTourneyPreview.matchedCount
+                }
+                onClick={handleCommitTrackTourneyEnrich}
+                className="w-full bg-slate-800 hover:bg-slate-900 disabled:opacity-40 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+              >
+                {enrichingTrack
+                  ? 'Merging Scoring Telemetry...'
+                  : `Merge TD/R/E/NF onto ${
+                      parsedTrackTourneyPreview?.matchedCount || 0
+                    } Saved Bouts`}
+              </button>
             </div>
-
-            {(parseError || parsedPreview?.error) && (
-              <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-md p-2.5 text-xs">
-                {parseError || parsedPreview.error}
-              </div>
-            )}
-
-            <button
-              type="button"
-              disabled={
-                saving || !parsedPreview || Boolean(parsedPreview.error) || !parsedPreview.bouts.length
-              }
-              onClick={handleCommitFloCsv}
-              className="w-full bg-red-900 hover:bg-red-800 disabled:opacity-40 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
-            >
-              {saving
-                ? 'Saving Tournament Bouts...'
-                : `Save ${parsedPreview?.bouts?.length || 0} ${targetSchool} Bouts to Firestore`}
-            </button>
           </div>
 
           {/* RIGHT: ROUND-BY-ROUND TOURNAMENT BOX PREVIEW */}
@@ -4577,6 +4877,10 @@ function MatchIngestionSection({
                         <th className="py-2 px-3 text-left">Opponent</th>
                         <th className="py-2 px-2 text-center">Res</th>
                         <th className="py-2 px-3 text-left">Result Detail</th>
+                        <th className="py-2 px-2 text-center">TD</th>
+                        <th className="py-2 px-2 text-center">R</th>
+                        <th className="py-2 px-2 text-center">E</th>
+                        <th className="py-2 px-2 text-center">NF</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -4601,6 +4905,10 @@ function MatchIngestionSection({
                             </td>
                             <td className="py-2 px-2 text-center font-extrabold">{b.result}</td>
                             <td className="py-2 px-3 font-semibold">{b.scoreDetail}</td>
+                            <td className="py-2 px-2 text-center text-slate-700">{b.td || 0}</td>
+                            <td className="py-2 px-2 text-center text-slate-700">{b.rv || 0}</td>
+                            <td className="py-2 px-2 text-center text-slate-700">{b.esc || 0}</td>
+                            <td className="py-2 px-2 text-center text-slate-700">{b.nf || 0}</td>
                           </tr>
                         ))}
                     </tbody>
