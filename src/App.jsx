@@ -1077,6 +1077,8 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
       const oppFirstInit = oppParts[0]?.[0] || '';
       const oppLast = oppParts[oppParts.length - 1] || '';
 
+      const isPairPin = /^(FALL|F|PIN)$/i.test(String(pair.method || ''));
+
       const candidate = existingEventBouts.find((b) => {
         if (usedBoutIds.has(b.id)) return false;
         if (String(b.weight) !== String(pair.weight)) return false;
@@ -1087,29 +1089,45 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
           return false;
         }
         if (!relaxedOutcome && b.result !== pair.result) return false;
-        if (relaxedOutcome && b.method !== pair.method && pair.method !== 'DEC') return false;
 
-        // Exact pin duration match for same wrestler & weight class
+        const isBoutPin =
+          /^(FALL|F|PIN)$/i.test(String(b.method || '')) ||
+          /^(FALL|F|PIN)\b/i.test(String(b.scoreDetail || ''));
+
+        if (relaxedOutcome && !isPairPin && b.method !== pair.method && pair.method !== 'DEC') {
+          return false;
+        }
+        if (relaxedOutcome && isPairPin && !isBoutPin && !allowLooseName) {
+          return false;
+        }
+
+        const bOppNorm = normalizePersonKey(b.opponentName);
+        const bParts = bOppNorm.split(' ');
+        const bFirstInit = bParts[0]?.[0] || '';
+        const bLast = bParts[bParts.length - 1] || '';
+
+        const nameMatches =
+          bOppNorm === oppNorm ||
+          levenshtein(bOppNorm, oppNorm) <= 3 ||
+          Boolean(
+            oppLast &&
+              bLast === oppLast &&
+              (!allowLooseName ? oppFirstInit === bFirstInit : true)
+          );
+
+        if (nameMatches) return true;
+
+        // Secondary fallback for pins when opponent spelling differs heavily: match same wrestler, weight, and pin time
         if (
-          pair.method === 'FALL' &&
-          b.method === 'FALL' &&
+          isPairPin &&
+          isBoutPin &&
           pair.durationSec != null &&
           b.durationSec != null &&
-          Math.abs(Number(pair.durationSec) - Number(b.durationSec)) <= 2
+          Math.abs(Number(pair.durationSec) - Number(b.durationSec)) <= 5
         ) {
           return true;
         }
 
-        const bOppNorm = normalizePersonKey(b.opponentName);
-        if (bOppNorm === oppNorm) return true;
-        if (levenshtein(bOppNorm, oppNorm) <= 3) return true;
-
-        const bParts = bOppNorm.split(' ');
-        const bFirstInit = bParts[0]?.[0] || '';
-        const bLast = bParts[bParts.length - 1] || '';
-        if (oppLast && bLast === oppLast && (!allowLooseName ? oppFirstInit === bFirstInit : true)) {
-          return true;
-        }
         return false;
       });
 
