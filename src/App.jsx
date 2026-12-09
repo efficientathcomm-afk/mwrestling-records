@@ -2728,12 +2728,45 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
   const exhibition = ordered.filter((b) => b.isExhibition);
 
   const oppName = comp.name.replace(/^(vs\.?|at|@)\s+/i, '').trim() || 'Opponent';
+  const oppCode = (brandCfg.oppCode || 'OPP').trim().toUpperCase() || 'OPP';
   const usScore = comp.teamScoreUs ?? varsity.reduce((acc, b) => acc + (b.teamPtsFor || 0), 0);
   const oppScore =
     comp.teamScoreOpp ?? varsity.reduce((acc, b) => acc + (b.teamPtsAgainst || 0), 0);
 
+  // Away team on left, Home team on right (home/neutral puts Gettysburg on right)
+  const gettIsHome = comp.locationType !== 'away';
+
   let runUs = 0;
   let runOpp = 0;
+
+  const normalizePeriodTokens = (tokens) =>
+    (tokens || []).map((t) => t.replace(/^Td(\d+)$/i, 'TD$1'));
+
+  const getStoppageInfo = (b, periods) => {
+    const method = String(b.method || '').toUpperCase();
+    const timeStr = formatDuration(b.durationSec);
+    if (!['FALL', 'TF', 'INJ', 'DEF'].includes(method) && !timeStr) return null;
+    const label =
+      method === 'FALL'
+        ? timeStr
+          ? `FALL ${timeStr}`
+          : 'FALL'
+        : timeStr || method;
+    let endPeriod = 3;
+    if (periods[2].us.length === 0 && periods[2].opp.length === 0) {
+      endPeriod = periods[1].us.length === 0 && periods[1].opp.length === 0 ? 1 : 2;
+    }
+    return { label, endPeriod };
+  };
+
+  const getBoutFinalScores = (b) => {
+    if (b.winnerScore != null && b.loserScore != null) {
+      return b.result === 'W'
+        ? { usFinal: b.winnerScore, oppFinal: b.loserScore }
+        : { usFinal: b.loserScore, oppFinal: b.winnerScore };
+    }
+    return { usFinal: '—', oppFinal: '—' };
+  };
 
   const renderPeriodSubtable = (b) => {
     const periods =
@@ -2744,6 +2777,21 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
             { period: 2, us: [], opp: [] },
             { period: 3, us: [], opp: [] }
           ];
+    const stoppage = getStoppageInfo(b, periods);
+    const { usFinal, oppFinal } = getBoutFinalScores(b);
+
+    const renderCell = (tokens, pNum, isWinnerSide) => {
+      const norm = normalizePeriodTokens(tokens);
+      const badgeHtml =
+        stoppage && stoppage.endPeriod === pNum && isWinnerSide
+          ? ` <span style="display:inline-block;background:#e2e8f0;color:#1e293b;border:1px solid #94a3b8;border-radius:4px;padding:0 5px;font-size:10px;font-weight:800;margin-left:4px;">${escapeHtml(
+              stoppage.label
+            )}</span>`
+          : '';
+      const text = norm.length ? escapeHtml(norm.join(' ')) : badgeHtml ? '' : '—';
+      return `${text}${badgeHtml}`;
+    };
+
     return `<table style="width:100%;border-collapse:collapse;font-size:12px;background:#f8fafc;border:1px solid #cbd5e1;">
       <thead>
         <tr style="background:#334155;color:#ffffff;font-size:10px;text-transform:uppercase;">
@@ -2751,6 +2799,7 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
           <th style="padding:4px 8px;text-align:left;">Period 1</th>
           <th style="padding:4px 8px;text-align:left;">Period 2</th>
           <th style="padding:4px 8px;text-align:left;">Period 3</th>
+          <th style="padding:4px 8px;text-align:center;width:58px;">Final</th>
         </tr>
       </thead>
       <tbody>
@@ -2760,15 +2809,22 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
               brandCfg.gettHex
             )};margin-right:6px;vertical-align:middle;"></span>${escapeHtml(b.wrestlerName)}
           </td>
-          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${
-            periods[0].us.length ? escapeHtml(periods[0].us.join(' ')) : '—'
-          }</td>
-          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${
-            periods[1].us.length ? escapeHtml(periods[1].us.join(' ')) : '—'
-          }</td>
-          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${
-            periods[2].us.length ? escapeHtml(periods[2].us.join(' ')) : '—'
-          }</td>
+          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${renderCell(
+            periods[0].us,
+            1,
+            b.result === 'W'
+          )}</td>
+          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${renderCell(
+            periods[1].us,
+            2,
+            b.result === 'W'
+          )}</td>
+          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${renderCell(
+            periods[2].us,
+            3,
+            b.result === 'W'
+          )}</td>
+          <td style="padding:5px 8px;text-align:center;font-family:monospace;font-weight:800;color:#002F6C;">${usFinal}</td>
         </tr>
         <tr>
           <td style="padding:5px 8px;font-weight:700;color:#0f172a;white-space:nowrap;">
@@ -2776,15 +2832,22 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
               brandCfg.oppHex
             )};margin-right:6px;vertical-align:middle;"></span>${escapeHtml(b.opponentName)}
           </td>
-          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${
-            periods[0].opp.length ? escapeHtml(periods[0].opp.join(' ')) : '—'
-          }</td>
-          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${
-            periods[1].opp.length ? escapeHtml(periods[1].opp.join(' ')) : '—'
-          }</td>
-          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${
-            periods[2].opp.length ? escapeHtml(periods[2].opp.join(' ')) : '—'
-          }</td>
+          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${renderCell(
+            periods[0].opp,
+            1,
+            b.result === 'L'
+          )}</td>
+          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${renderCell(
+            periods[1].opp,
+            2,
+            b.result === 'L'
+          )}</td>
+          <td style="padding:5px 8px;font-family:monospace;color:#1e293b;">${renderCell(
+            periods[2].opp,
+            3,
+            b.result === 'L'
+          )}</td>
+          <td style="padding:5px 8px;text-align:center;font-family:monospace;font-weight:800;color:#334155;">${oppFinal}</td>
         </tr>
       </tbody>
     </table>`;
@@ -2804,6 +2867,9 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
               b.wrestlerName
             )} (GC)`;
 
+      const leftRun = gettIsHome ? runOpp : runUs;
+      const rightRun = gettIsHome ? runUs : runOpp;
+
       return `<tr style="background:${rowBg};border-bottom:1px solid #e2e8f0;">
       <td style="padding:7px 10px;font-weight:800;color:#002F6C;white-space:nowrap;">${escapeHtml(
         b.weight
@@ -2818,8 +2884,8 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
       <td style="padding:7px 10px;font-family:monospace;font-weight:700;color:#002F6C;white-space:nowrap;">${escapeHtml(
         b.scoreDetail
       )}</td>
-      <td style="padding:7px 10px;text-align:center;font-weight:800;color:#0f172a;">${runUs}</td>
-      <td style="padding:7px 10px;text-align:center;font-weight:800;color:#0f172a;">${runOpp}</td>
+      <td style="padding:7px 10px;text-align:center;font-weight:800;color:#0f172a;">${leftRun}</td>
+      <td style="padding:7px 10px;text-align:center;font-weight:800;color:#0f172a;">${rightRun}</td>
     </tr>`;
     })
     .join('\n');
@@ -2874,26 +2940,54 @@ ${exhibition
       )}" style="height:28px;width:28px;object-fit:contain;vertical-align:middle;margin-right:8px;" />`
     : '';
 
+  const leftTeam = gettIsHome
+    ? { name: oppName, code: oppCode, score: oppScore, logoHtml: oppLogoHtml, color: '#334155' }
+    : { name: 'Gettysburg', code: 'GC', score: usScore, logoHtml: gettLogoHtml, color: '#002F6C' };
+  const rightTeam = gettIsHome
+    ? { name: 'Gettysburg', code: 'GC', score: usScore, logoHtml: gettLogoHtml, color: '#002F6C' }
+    : { name: oppName, code: oppCode, score: oppScore, logoHtml: oppLogoHtml, color: '#334155' };
+
+  const metaLine = [comp.date, comp.venue].filter(Boolean).join(' • ');
+
   return `<div style="font-family:Arial,sans-serif;max-width:860px;">
+  ${
+    metaLine
+      ? `<div style="margin-bottom:8px;font-size:13px;font-weight:700;color:#334155;">${escapeHtml(
+          metaLine
+        )}</div>`
+      : ''
+  }
   <table style="width:100%;border-collapse:collapse;margin-bottom:12px;border:1px solid #cbd5e1;font-size:14px;">
-    <thead>
-      <tr style="background:#002F6C;color:#ffffff;">
-        <th style="padding:9px 12px;text-align:left;">Team Dual Scoreboard${
-          comp.date ? ` • ${escapeHtml(comp.date)}` : ''
-        }</th>
-        <th style="padding:9px 12px;text-align:center;width:90px;">Final</th>
-      </tr>
-    </thead>
     <tbody>
-      <tr style="background:#ffffff;border-bottom:1px solid #e2e8f0;">
-        <td style="padding:8px 12px;font-weight:800;color:#0f172a;">${gettLogoHtml}Gettysburg Bullets</td>
-        <td style="padding:8px 12px;text-align:center;font-size:16px;font-weight:900;color:#002F6C;">${usScore}</td>
-      </tr>
-      <tr style="background:#f8fafc;">
-        <td style="padding:8px 12px;font-weight:800;color:#0f172a;">${oppLogoHtml}${escapeHtml(
-    oppName
-  )}</td>
-        <td style="padding:8px 12px;text-align:center;font-size:16px;font-weight:900;color:#334155;">${oppScore}</td>
+      <tr>
+        <td style="width:50%;padding:10px 14px;border-right:1px solid #cbd5e1;background:#ffffff;">
+          <table style="width:100%;border-collapse:collapse;">
+            <tr>
+              <td style="font-weight:800;color:#0f172a;">${leftTeam.logoHtml}${escapeHtml(
+    leftTeam.name
+  )} <span style="display:block;font-size:11px;font-weight:600;color:#64748b;">${escapeHtml(
+    leftTeam.code
+  )}</span></td>
+              <td style="text-align:right;font-size:20px;font-weight:900;color:${
+                leftTeam.color
+              };">${leftTeam.score}</td>
+            </tr>
+          </table>
+        </td>
+        <td style="width:50%;padding:10px 14px;background:#ffffff;">
+          <table style="width:100%;border-collapse:collapse;">
+            <tr>
+              <td style="font-weight:800;color:#0f172a;">${rightTeam.logoHtml}${escapeHtml(
+    rightTeam.name
+  )} <span style="display:block;font-size:11px;font-weight:600;color:#64748b;">${escapeHtml(
+    rightTeam.code
+  )}</span></td>
+              <td style="text-align:right;font-size:20px;font-weight:900;color:${
+                rightTeam.color
+              };">${rightTeam.score}</td>
+            </tr>
+          </table>
+        </td>
       </tr>
     </tbody>
   </table>
@@ -2904,8 +2998,12 @@ ${exhibition
         <th style="padding:7px 10px;text-align:left;width:60px;">Wt.</th>
         <th style="padding:7px 10px;text-align:left;">Bout Result</th>
         <th style="padding:7px 10px;text-align:left;width:130px;">Decision</th>
-        <th style="padding:7px 10px;text-align:center;width:54px;">GC</th>
-        <th style="padding:7px 10px;text-align:center;width:54px;">OPP</th>
+        <th style="padding:7px 10px;text-align:center;width:54px;">${escapeHtml(
+          leftTeam.code
+        )}</th>
+        <th style="padding:7px 10px;text-align:center;width:54px;">${escapeHtml(
+          rightTeam.code
+        )}</th>
       </tr>
     </thead>
     <tbody>
@@ -2929,6 +3027,7 @@ function EventBoxScoresSection({
   const [showBrandConfig, setShowBrandConfig] = useState(false);
   const [gettHex, setGettHex] = useState('#002F6C');
   const [oppHex, setOppHex] = useState('#64748b');
+  const [oppCode, setOppCode] = useState('OPP');
   const [gettLogo, setGettLogo] = useState('');
   const [oppLogo, setOppLogo] = useState('');
   const [showHtmlModal, setShowHtmlModal] = useState(false);
@@ -2946,7 +3045,19 @@ function EventBoxScoresSection({
 
   useEffect(() => {
     setExpandedBoutIds({});
+    const detectedCode = eventBouts.find((b) => b.opponentSchool)?.opponentSchool;
+    setOppCode(detectedCode ? String(detectedCode).toUpperCase() : 'OPP');
   }, [activeComp?.id]);
+
+  function handleLogoPngUpload(e, setter) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      setter(String(ev.target?.result || ''));
+    };
+    reader.readAsDataURL(file);
+  }
 
   const sidearmHtml = useMemo(() => {
     if (!activeComp || !eventBouts.length) return '';
@@ -2954,15 +3065,36 @@ function EventBoxScoresSection({
       return buildEnhancedDualSidearmHtml(activeComp, eventBouts, {
         gettHex,
         oppHex,
+        oppCode,
         gettLogo,
         oppLogo
       });
     }
     return buildEnhancedTournamentSidearmHtml(activeComp, eventBouts);
-  }, [activeComp, eventBouts, gettHex, oppHex, gettLogo, oppLogo]);
+  }, [activeComp, eventBouts, gettHex, oppHex, oppCode, gettLogo, oppLogo]);
+
+  const dualData = useMemo(() => {
+    if (!activeComp || activeComp.eventType !== 'dual') return null;
+    const ordered = eventBouts
+      .slice()
+      .sort((a, b) => (a.boutOrder || 0) - (b.boutOrder || 0));
+    let runUs = 0;
+    let runOpp = 0;
+    const varsity = ordered
+      .filter((b) => !b.isExhibition)
+      .map((b) => {
+        runUs += Number(b.teamPtsFor || 0);
+        runOpp += Number(b.teamPtsAgainst || 0);
+        return { ...b, runUs, runOpp };
+      });
+    const exhibition = ordered.filter((b) => b.isExhibition);
+    const usTotal = activeComp.teamScoreUs ?? runUs;
+    const oppTotal = activeComp.teamScoreOpp ?? runOpp;
+    return { varsity, exhibition, usTotal, oppTotal };
+  }, [activeComp, eventBouts]);
 
   const tournamentGrouped = useMemo(() => {
-    if (!activeComp || activeComp.eventType !== 'tournament') return [];
+    if (!activeComp || activeComp.eventType === 'dual') return [];
     const weightMap = new Map();
     for (const b of eventBouts) {
       const wt = String(b.weight || '');
@@ -2972,12 +3104,13 @@ function EventBoxScoresSection({
     return Array.from(weightMap.keys())
       .sort((a, b) => Number(a) - Number(b))
       .map((wt) => {
-        const byAth = new Map();
-        for (const b of weightMap.get(wt)) {
-          const k = b.athleteId || b.wrestlerName;
-          if (!byAth.has(k)) {
-            byAth.set(k, {
-              athleteId: k,
+        const wtBouts = weightMap.get(wt);
+        const athMap = new Map();
+        for (const b of wtBouts) {
+          const key = b.athleteId || b.wrestlerName;
+          if (!athMap.has(key)) {
+            athMap.set(key, {
+              athleteId: key,
               wrestlerName: b.wrestlerName,
               bouts: [],
               wins: 0,
@@ -2985,66 +3118,49 @@ function EventBoxScoresSection({
               placeFinish: ''
             });
           }
-          const g = byAth.get(k);
-          g.bouts.push(b);
-          if (b.result === 'W') g.wins++;
-          if (b.result === 'L') g.losses++;
+          const entry = athMap.get(key);
+          entry.bouts.push(b);
+          if (b.result === 'W') entry.wins++;
+          if (b.result === 'L') entry.losses++;
           const pl = inferPlacementFromRound(b.round, b.result);
-          if (pl) g.placeFinish = pl;
+          if (pl) entry.placeFinish = pl;
         }
-        const athletes = Array.from(byAth.values())
-          .map((a) => {
-            a.bouts.sort((x, y) => (x.roundOrder || 0) - (y.roundOrder || 0));
-            return a;
+        const athletes = Array.from(athMap.values())
+          .map((ath) => {
+            ath.bouts.sort((a, b) => (a.roundOrder || 0) - (b.roundOrder || 0));
+            return ath;
           })
           .sort((a, b) => a.wrestlerName.localeCompare(b.wrestlerName));
         return { weight: wt, athletes };
       });
   }, [activeComp, eventBouts]);
 
-  const dualData = useMemo(() => {
-    if (!activeComp || activeComp.eventType !== 'dual') return null;
-    const ordered = eventBouts
-      .slice()
-      .sort((a, b) => (a.boutOrder || 0) - (b.boutOrder || 0));
-    const varsity = ordered.filter((b) => !b.isExhibition);
-    const exhibition = ordered.filter((b) => b.isExhibition);
-    let runUs = 0;
-    let runOpp = 0;
-    const varsityWithRunning = varsity.map((b) => {
-      runUs += Number(b.teamPtsFor || 0);
-      runOpp += Number(b.teamPtsAgainst || 0);
-      return { ...b, runUs, runOpp };
-    });
-    const usTotal = activeComp.teamScoreUs ?? runUs;
-    const oppTotal = activeComp.teamScoreOpp ?? runOpp;
-    return { varsity: varsityWithRunning, exhibition, usTotal, oppTotal };
-  }, [activeComp, eventBouts]);
-
   async function handleCopyHtml() {
     if (!sidearmHtml) return;
     try {
       await navigator.clipboard.writeText(sidearmHtml);
-      onNotify?.('Copied Sidearm Sports HTML to clipboard.');
+      onNotify?.('Copied Sidearm Sports HTML box score to clipboard.');
     } catch {
-      onNotify?.('Unable to access clipboard — copy from the HTML tab.');
+      setShowHtmlModal(true);
     }
   }
 
   return (
     <div className="space-y-5">
-      {/* EVENT & SEASON BAR */}
+      {/* TOP BAR: SEASON + EVENT SELECTOR + EXPORT ACTIONS */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div>
-            <span className="text-[11px] font-bold uppercase text-slate-500 block">Season</span>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+              Season
+            </label>
             <select
               value={selectedSeason}
               onChange={(e) => {
                 setSelectedSeason(e.target.value);
                 setSelectedCompId('');
               }}
-              className="bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-xs font-bold text-red-950"
+              className="bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-xs sm:text-sm font-bold text-red-950"
             >
               {seasons.map((s) => (
                 <option key={s.seasonId} value={s.seasonId}>
@@ -3055,13 +3171,13 @@ function EventBoxScoresSection({
           </div>
 
           <div>
-            <span className="text-[11px] font-bold uppercase text-slate-500 block">
-              Scheduled Event ({seasonComps.length})
-            </span>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+              Event ({seasonComps.length})
+            </label>
             <select
               value={activeComp?.id || ''}
               onChange={(e) => setSelectedCompId(e.target.value)}
-              className="bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-xs font-bold text-slate-900 min-w-[240px]"
+              className="bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-xs sm:text-sm font-bold text-slate-900 min-w-[230px]"
             >
               {seasonComps.length === 0 ? (
                 <option value="">No events on {selectedSeason} schedule</option>
@@ -3131,7 +3247,18 @@ function EventBoxScoresSection({
 
       {/* OPTIONAL DUAL TEAM HEX & LOGO PANEL */}
       {activeComp?.eventType === 'dual' && showBrandConfig && (
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Opponent Short Code</label>
+            <input
+              type="text"
+              maxLength={6}
+              value={oppCode}
+              onChange={(e) => setOppCode(e.target.value.toUpperCase())}
+              placeholder="e.g., SHIP"
+              className="w-full rounded border border-slate-300 px-2.5 py-1 font-mono font-bold uppercase"
+            />
+          </div>
           <div>
             <label className="block font-bold text-slate-700 mb-1">Gettysburg Badge Hex</label>
             <div className="flex items-center gap-2">
@@ -3168,27 +3295,49 @@ function EventBoxScoresSection({
           </div>
           <div>
             <label className="block font-bold text-slate-700 mb-1">
-              Gettysburg Logo URL (Optional)
+              Gettysburg Logo (.PNG)
             </label>
-            <input
-              type="text"
-              value={gettLogo}
-              onChange={(e) => setGettLogo(e.target.value)}
-              placeholder="https://..."
-              className="w-full rounded border border-slate-300 px-2.5 py-1"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="file"
+                accept="image/png"
+                onChange={(e) => handleLogoPngUpload(e, setGettLogo)}
+                className="w-full text-[11px] text-slate-600 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[11px] file:font-bold file:bg-slate-800 file:text-white cursor-pointer"
+              />
+              {gettLogo && (
+                <button
+                  type="button"
+                  onClick={() => setGettLogo('')}
+                  className="text-rose-700 font-bold text-[11px] px-1"
+                  title="Remove logo"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
           <div>
             <label className="block font-bold text-slate-700 mb-1">
-              Opponent Logo URL (Optional)
+              Opponent Logo (.PNG)
             </label>
-            <input
-              type="text"
-              value={oppLogo}
-              onChange={(e) => setOppLogo(e.target.value)}
-              placeholder="https://..."
-              className="w-full rounded border border-slate-300 px-2.5 py-1"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="file"
+                accept="image/png"
+                onChange={(e) => handleLogoPngUpload(e, setOppLogo)}
+                className="w-full text-[11px] text-slate-600 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-[11px] file:font-bold file:bg-slate-800 file:text-white cursor-pointer"
+              />
+              {oppLogo && (
+                <button
+                  type="button"
+                  onClick={() => setOppLogo('')}
+                  className="text-rose-700 font-bold text-[11px] px-1"
+                  title="Remove logo"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -3200,271 +3349,321 @@ function EventBoxScoresSection({
           or tournament CSV in Pillar 2 first.
         </div>
       ) : activeComp.eventType === 'dual' && dualData ? (
-        <div className="space-y-4">
-          {/* DUAL SCOREBOARD HEADER */}
-          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-            <div className="bg-[#002F6C] text-white px-5 py-3 flex items-center justify-between">
-              <span className="text-sm font-extrabold">
-                {activeComp.name} {activeComp.date ? `• ${activeComp.date}` : ''}
-              </span>
-              <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                Dual Box Score
-              </span>
-            </div>
-            <div className="grid grid-cols-2 divide-x divide-slate-200">
-              <div className="p-4 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  {gettLogo && (
-                    <img src={gettLogo} alt="Gettysburg" className="h-8 w-8 object-contain" />
-                  )}
-                  <div>
-                    <div className="font-extrabold text-sm text-slate-900">Gettysburg Bullets</div>
-                    <div className="text-[11px] text-slate-500">GC</div>
-                  </div>
-                </div>
-                <div className="text-2xl font-black text-[#002F6C]">{dualData.usTotal}</div>
-              </div>
-              <div className="p-4 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  {oppLogo && (
-                    <img src={oppLogo} alt="Opponent" className="h-8 w-8 object-contain" />
-                  )}
-                  <div>
-                    <div className="font-extrabold text-sm text-slate-900">
-                      {activeComp.name.replace(/^(vs\.?|at|@)\s+/i, '').trim()}
-                    </div>
-                    <div className="text-[11px] text-slate-500">OPP</div>
-                  </div>
-                </div>
-                <div className="text-2xl font-black text-slate-700">{dualData.oppTotal}</div>
-              </div>
-            </div>
-          </div>
+        (() => {
+          const gettIsHome = activeComp.locationType !== 'away';
+          const cleanOppName = activeComp.name.replace(/^(vs\.?|at|@)\s+/i, '').trim();
+          const cleanOppCode = (oppCode || 'OPP').trim().toUpperCase() || 'OPP';
+          const leftSide = gettIsHome
+            ? {
+                name: cleanOppName,
+                code: cleanOppCode,
+                score: dualData.oppTotal,
+                logo: oppLogo,
+                scoreClass: 'text-slate-700'
+              }
+            : {
+                name: 'Gettysburg',
+                code: 'GC',
+                score: dualData.usTotal,
+                logo: gettLogo,
+                scoreClass: 'text-[#002F6C]'
+              };
+          const rightSide = gettIsHome
+            ? {
+                name: 'Gettysburg',
+                code: 'GC',
+                score: dualData.usTotal,
+                logo: gettLogo,
+                scoreClass: 'text-[#002F6C]'
+              }
+            : {
+                name: cleanOppName,
+                code: cleanOppCode,
+                score: dualData.oppTotal,
+                logo: oppLogo,
+                scoreClass: 'text-slate-700'
+              };
+          const metaLine = [activeComp.date, activeComp.venue].filter(Boolean).join(' • ');
 
-          {/* VARSITY DUAL TABLE WITH EXPANDABLE PERIOD 1/2/3 SCORESHEET */}
-          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-800 text-white uppercase text-[11px]">
-                  <th className="py-2.5 px-3 text-left w-16">Wt.</th>
-                  <th className="py-2.5 px-3 text-left">
-                    Bout Result (Click row for Period 1–3 Scoresheet)
-                  </th>
-                  <th className="py-2.5 px-3 text-left w-36">Decision</th>
-                  <th className="py-2.5 px-3 text-center w-14">GC</th>
-                  <th className="py-2.5 px-3 text-center w-14">OPP</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {dualData.varsity.map((b) => {
-                  const isOpen = Boolean(expandedBoutIds[b.id]);
-                  const periods =
-                    Array.isArray(b.periodLog) && b.periodLog.length === 3
-                      ? b.periodLog
-                      : [
-                          { period: 1, us: [], opp: [] },
-                          { period: 2, us: [], opp: [] },
-                          { period: 3, us: [], opp: [] }
-                        ];
-                  return (
-                    <React.Fragment key={b.id}>
-                      <tr
-                        onClick={() =>
-                          setExpandedBoutIds((prev) => ({ ...prev, [b.id]: !prev[b.id] }))
-                        }
-                        className="hover:bg-slate-50 cursor-pointer"
-                      >
-                        <td className="py-2.5 px-3 font-extrabold text-[#002F6C]">{b.weight}</td>
-                        <td className="py-2.5 px-3 text-slate-900">
-                          {b.result === 'W' ? (
-                            <>
-                              <strong>{b.wrestlerName}</strong> (GC) over {b.opponentName}
-                            </>
-                          ) : (
-                            <>
-                              <strong>{b.opponentName}</strong> over {b.wrestlerName} (GC)
-                            </>
-                          )}
-                          <span className="ml-2 text-[10px] font-bold text-indigo-700">
-                            {isOpen ? '▲ Hide Scoresheet' : '▼ Scoresheet'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-[#002F6C]">
-                          {b.scoreDetail}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-extrabold">{b.runUs}</td>
-                        <td className="py-2.5 px-3 text-center font-extrabold">{b.runOpp}</td>
-                      </tr>
-                      {isOpen && (
-                        <tr className="bg-slate-50">
-                          <td colSpan={5} className="px-4 py-3">
-                            <table className="w-full text-xs border border-slate-300 bg-white">
-                              <thead>
-                                <tr className="bg-slate-700 text-white text-[10px] uppercase">
-                                  <th className="py-1.5 px-2.5 text-left">Wrestler</th>
-                                  <th className="py-1.5 px-2.5 text-left">Period 1</th>
-                                  <th className="py-1.5 px-2.5 text-left">Period 2</th>
-                                  <th className="py-1.5 px-2.5 text-left">Period 3</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-200">
-                                <tr>
-                                  <td className="py-1.5 px-2.5 font-bold text-slate-900 whitespace-nowrap">
-                                    <span
-                                      className="inline-block w-2.5 h-2.5 rounded-sm mr-2 align-middle"
-                                      style={{ backgroundColor: gettHex }}
-                                    />
-                                    {b.wrestlerName}
-                                  </td>
-                                  <td className="py-1.5 px-2.5 font-mono">
-                                    {periods[0].us.join(' ') || '—'}
-                                  </td>
-                                  <td className="py-1.5 px-2.5 font-mono">
-                                    {periods[1].us.join(' ') || '—'}
-                                  </td>
-                                  <td className="py-1.5 px-2.5 font-mono">
-                                    {periods[2].us.join(' ') || '—'}
-                                  </td>
-                                </tr>
-                                <tr>
-                                  <td className="py-1.5 px-2.5 font-bold text-slate-900 whitespace-nowrap">
-                                    <span
-                                      className="inline-block w-2.5 h-2.5 rounded-sm mr-2 align-middle"
-                                      style={{ backgroundColor: oppHex }}
-                                    />
-                                    {b.opponentName}
-                                  </td>
-                                  <td className="py-1.5 px-2.5 font-mono">
-                                    {periods[0].opp.join(' ') || '—'}
-                                  </td>
-                                  <td className="py-1.5 px-2.5 font-mono">
-                                    {periods[1].opp.join(' ') || '—'}
-                                  </td>
-                                  <td className="py-1.5 px-2.5 font-mono">
-                                    {periods[2].opp.join(' ') || '—'}
-                                  </td>
-                                </tr>
-                              </tbody>
-                            </table>
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          const renderLivePeriodTable = (b) => {
+            const periods =
+              Array.isArray(b.periodLog) && b.periodLog.length === 3
+                ? b.periodLog
+                : [
+                    { period: 1, us: [], opp: [] },
+                    { period: 2, us: [], opp: [] },
+                    { period: 3, us: [], opp: [] }
+                  ];
+            const method = String(b.method || '').toUpperCase();
+            const timeStr = formatDuration(b.durationSec);
+            const hasStoppage = ['FALL', 'TF', 'INJ', 'DEF'].includes(method) || Boolean(timeStr);
+            const stopLabel =
+              method === 'FALL'
+                ? timeStr
+                  ? `FALL ${timeStr}`
+                  : 'FALL'
+                : timeStr || method;
+            const endPeriod =
+              periods[2].us.length === 0 && periods[2].opp.length === 0
+                ? periods[1].us.length === 0 && periods[1].opp.length === 0
+                  ? 1
+                  : 2
+                : 3;
 
-          {/* EXTRA / EXHIBITION MATCHES AT END */}
-          {dualData.exhibition.length > 0 && (
-            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-              <div className="bg-slate-800 text-white px-4 py-2 text-xs font-extrabold uppercase tracking-wider">
-                Extra / Exhibition Matches
-              </div>
-              <table className="w-full text-xs border-collapse">
+            const usFinal =
+              b.winnerScore != null && b.loserScore != null
+                ? b.result === 'W'
+                  ? b.winnerScore
+                  : b.loserScore
+                : '—';
+            const oppFinal =
+              b.winnerScore != null && b.loserScore != null
+                ? b.result === 'W'
+                  ? b.loserScore
+                  : b.winnerScore
+                : '—';
+
+            const renderTokens = (tokens, pNum, isWinnerSide) => {
+              const norm = (tokens || []).map((t) => t.replace(/^Td(\d+)$/i, 'TD$1'));
+              const showBadge = hasStoppage && endPeriod === pNum && isWinnerSide;
+              return (
+                <>
+                  {norm.length ? norm.join(' ') : !showBadge ? '—' : ''}
+                  {showBadge && (
+                    <span className="ml-1.5 inline-block bg-slate-200 text-slate-800 border border-slate-400 rounded px-1.5 py-0 text-[10px] font-extrabold">
+                      {stopLabel}
+                    </span>
+                  )}
+                </>
+              );
+            };
+
+            return (
+              <table className="w-full text-xs border border-slate-300 bg-white">
+                <thead>
+                  <tr className="bg-slate-700 text-white text-[10px] uppercase">
+                    <th className="py-1.5 px-2.5 text-left">Wrestler</th>
+                    <th className="py-1.5 px-2.5 text-left">Period 1</th>
+                    <th className="py-1.5 px-2.5 text-left">Period 2</th>
+                    <th className="py-1.5 px-2.5 text-left">Period 3</th>
+                    <th className="py-1.5 px-2.5 text-center w-16">Final</th>
+                  </tr>
+                </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {dualData.exhibition.map((b) => {
-                    const isOpen = Boolean(expandedBoutIds[b.id]);
-                    const periods =
-                      Array.isArray(b.periodLog) && b.periodLog.length === 3
-                        ? b.periodLog
-                        : [
-                            { period: 1, us: [], opp: [] },
-                            { period: 2, us: [], opp: [] },
-                            { period: 3, us: [], opp: [] }
-                          ];
-                    return (
-                      <React.Fragment key={b.id}>
-                        <tr
-                          onClick={() =>
-                            setExpandedBoutIds((prev) => ({ ...prev, [b.id]: !prev[b.id] }))
-                          }
-                          className="hover:bg-amber-50/40 cursor-pointer"
-                        >
-                          <td className="py-2.5 px-3 font-extrabold text-amber-900 w-16">
-                            *{b.weight}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-900">
-                            {b.result === 'W' ? (
-                              <>
-                                <strong>{b.wrestlerName}</strong> (GC) over {b.opponentName}
-                              </>
-                            ) : (
-                              <>
-                                <strong>{b.opponentName}</strong> over {b.wrestlerName} (GC)
-                              </>
-                            )}
-                            <span className="ml-2 text-[10px] font-bold text-indigo-700">
-                              {isOpen ? '▲ Hide Scoresheet' : '▼ Scoresheet'}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 font-mono font-bold text-[#002F6C] w-36">
-                            {b.scoreDetail}
-                          </td>
-                        </tr>
-                        {isOpen && (
-                          <tr className="bg-slate-50">
-                            <td colSpan={3} className="px-4 py-3">
-                              <table className="w-full text-xs border border-slate-300 bg-white">
-                                <thead>
-                                  <tr className="bg-slate-700 text-white text-[10px] uppercase">
-                                    <th className="py-1.5 px-2.5 text-left">Wrestler</th>
-                                    <th className="py-1.5 px-2.5 text-left">Period 1</th>
-                                    <th className="py-1.5 px-2.5 text-left">Period 2</th>
-                                    <th className="py-1.5 px-2.5 text-left">Period 3</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-200">
-                                  <tr>
-                                    <td className="py-1.5 px-2.5 font-bold text-slate-900">
-                                      <span
-                                        className="inline-block w-2.5 h-2.5 rounded-sm mr-2 align-middle"
-                                        style={{ backgroundColor: gettHex }}
-                                      />
-                                      {b.wrestlerName}
-                                    </td>
-                                    <td className="py-1.5 px-2.5 font-mono">
-                                      {periods[0].us.join(' ') || '—'}
-                                    </td>
-                                    <td className="py-1.5 px-2.5 font-mono">
-                                      {periods[1].us.join(' ') || '—'}
-                                    </td>
-                                    <td className="py-1.5 px-2.5 font-mono">
-                                      {periods[2].us.join(' ') || '—'}
-                                    </td>
-                                  </tr>
-                                  <tr>
-                                    <td className="py-1.5 px-2.5 font-bold text-slate-900">
-                                      <span
-                                        className="inline-block w-2.5 h-2.5 rounded-sm mr-2 align-middle"
-                                        style={{ backgroundColor: oppHex }}
-                                      />
-                                      {b.opponentName}
-                                    </td>
-                                    <td className="py-1.5 px-2.5 font-mono">
-                                      {periods[0].opp.join(' ') || '—'}
-                                    </td>
-                                    <td className="py-1.5 px-2.5 font-mono">
-                                      {periods[1].opp.join(' ') || '—'}
-                                    </td>
-                                    <td className="py-1.5 px-2.5 font-mono">
-                                      {periods[2].opp.join(' ') || '—'}
-                                    </td>
-                                  </tr>
-                                </tbody>
-                              </table>
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
+                  <tr>
+                    <td className="py-1.5 px-2.5 font-bold text-slate-900 whitespace-nowrap">
+                      <span
+                        className="inline-block w-2.5 h-2.5 rounded-sm mr-2 align-middle"
+                        style={{ backgroundColor: gettHex }}
+                      />
+                      {b.wrestlerName}
+                    </td>
+                    <td className="py-1.5 px-2.5 font-mono">
+                      {renderTokens(periods[0].us, 1, b.result === 'W')}
+                    </td>
+                    <td className="py-1.5 px-2.5 font-mono">
+                      {renderTokens(periods[1].us, 2, b.result === 'W')}
+                    </td>
+                    <td className="py-1.5 px-2.5 font-mono">
+                      {renderTokens(periods[2].us, 3, b.result === 'W')}
+                    </td>
+                    <td className="py-1.5 px-2.5 text-center font-mono font-extrabold text-[#002F6C]">
+                      {usFinal}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-2.5 font-bold text-slate-900 whitespace-nowrap">
+                      <span
+                        className="inline-block w-2.5 h-2.5 rounded-sm mr-2 align-middle"
+                        style={{ backgroundColor: oppHex }}
+                      />
+                      {b.opponentName}
+                    </td>
+                    <td className="py-1.5 px-2.5 font-mono">
+                      {renderTokens(periods[0].opp, 1, b.result === 'L')}
+                    </td>
+                    <td className="py-1.5 px-2.5 font-mono">
+                      {renderTokens(periods[1].opp, 2, b.result === 'L')}
+                    </td>
+                    <td className="py-1.5 px-2.5 font-mono">
+                      {renderTokens(periods[2].opp, 3, b.result === 'L')}
+                    </td>
+                    <td className="py-1.5 px-2.5 text-center font-mono font-extrabold text-slate-700">
+                      {oppFinal}
+                    </td>
+                  </tr>
                 </tbody>
               </table>
+            );
+          };
+
+          return (
+            <div className="space-y-4">
+              {/* CLEAN DATE / LOCATION LINE + AWAY-LEFT / HOME-RIGHT TEAM SCOREBOARD */}
+              {metaLine && (
+                <div className="text-xs font-bold text-slate-600 px-1">{metaLine}</div>
+              )}
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                <div className="grid grid-cols-2 divide-x divide-slate-200">
+                  <div className="p-4 flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      {leftSide.logo && (
+                        <img
+                          src={leftSide.logo}
+                          alt={leftSide.name}
+                          className="h-8 w-8 object-contain"
+                        />
+                      )}
+                      <div>
+                        <div className="font-extrabold text-sm text-slate-900">{leftSide.name}</div>
+                        <div className="text-[11px] text-slate-500">{leftSide.code}</div>
+                      </div>
+                    </div>
+                    <div className={`text-2xl font-black ${leftSide.scoreClass}`}>
+                      {leftSide.score}
+                    </div>
+                  </div>
+                  <div className="p-4 flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      {rightSide.logo && (
+                        <img
+                          src={rightSide.logo}
+                          alt={rightSide.name}
+                          className="h-8 w-8 object-contain"
+                        />
+                      )}
+                      <div>
+                        <div className="font-extrabold text-sm text-slate-900">
+                          {rightSide.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{rightSide.code}</div>
+                      </div>
+                    </div>
+                    <div className={`text-2xl font-black ${rightSide.scoreClass}`}>
+                      {rightSide.score}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* VARSITY DUAL TABLE WITH EXPANDABLE PERIOD 1/2/3 SCORESHEET */}
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-800 text-white uppercase text-[11px]">
+                      <th className="py-2.5 px-3 text-left w-16">Wt.</th>
+                      <th className="py-2.5 px-3 text-left">
+                        Bout Result (Click row for Period 1–3 Scoresheet)
+                      </th>
+                      <th className="py-2.5 px-3 text-left w-36">Decision</th>
+                      <th className="py-2.5 px-3 text-center w-14">{leftSide.code}</th>
+                      <th className="py-2.5 px-3 text-center w-14">{rightSide.code}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {dualData.varsity.map((b) => {
+                      const isOpen = Boolean(expandedBoutIds[b.id]);
+                      const leftRun = gettIsHome ? b.runOpp : b.runUs;
+                      const rightRun = gettIsHome ? b.runUs : b.runOpp;
+                      return (
+                        <React.Fragment key={b.id}>
+                          <tr
+                            onClick={() =>
+                              setExpandedBoutIds((prev) => ({ ...prev, [b.id]: !prev[b.id] }))
+                            }
+                            className="hover:bg-slate-50 cursor-pointer"
+                          >
+                            <td className="py-2.5 px-3 font-extrabold text-[#002F6C]">{b.weight}</td>
+                            <td className="py-2.5 px-3 text-slate-900">
+                              {b.result === 'W' ? (
+                                <>
+                                  <strong>{b.wrestlerName}</strong> (GC) over {b.opponentName}
+                                </>
+                              ) : (
+                                <>
+                                  <strong>{b.opponentName}</strong> over {b.wrestlerName} (GC)
+                                </>
+                              )}
+                              <span className="ml-2 text-[10px] font-bold text-indigo-700">
+                                {isOpen ? '▲ Hide Scoresheet' : '▼ Scoresheet'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-[#002F6C]">
+                              {b.scoreDetail}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-extrabold">{leftRun}</td>
+                            <td className="py-2.5 px-3 text-center font-extrabold">{rightRun}</td>
+                          </tr>
+                          {isOpen && (
+                            <tr className="bg-slate-50">
+                              <td colSpan={5} className="px-4 py-3">
+                                {renderLivePeriodTable(b)}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* EXTRA / EXHIBITION MATCHES AT END */}
+              {dualData.exhibition.length > 0 && (
+                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                  <div className="bg-slate-800 text-white px-4 py-2 text-xs font-extrabold uppercase tracking-wider">
+                    Extra / Exhibition Matches
+                  </div>
+                  <table className="w-full text-xs border-collapse">
+                    <tbody className="divide-y divide-slate-200">
+                      {dualData.exhibition.map((b) => {
+                        const isOpen = Boolean(expandedBoutIds[b.id]);
+                        return (
+                          <React.Fragment key={b.id}>
+                            <tr
+                              onClick={() =>
+                                setExpandedBoutIds((prev) => ({ ...prev, [b.id]: !prev[b.id] }))
+                              }
+                              className="hover:bg-amber-50/40 cursor-pointer"
+                            >
+                              <td className="py-2.5 px-3 font-extrabold text-amber-900 w-16">
+                                *{b.weight}
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-900">
+                                {b.result === 'W' ? (
+                                  <>
+                                    <strong>{b.wrestlerName}</strong> (GC) over {b.opponentName}
+                                  </>
+                                ) : (
+                                  <>
+                                    <strong>{b.opponentName}</strong> over {b.wrestlerName} (GC)
+                                  </>
+                                )}
+                                <span className="ml-2 text-[10px] font-bold text-indigo-700">
+                                  {isOpen ? '▲ Hide Scoresheet' : '▼ Scoresheet'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono font-bold text-[#002F6C] w-36">
+                                {b.scoreDetail}
+                              </td>
+                            </tr>
+                            {isOpen && (
+                              <tr className="bg-slate-50">
+                                <td colSpan={3} className="px-4 py-3">
+                                  {renderLivePeriodTable(b)}
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          );
+        })()
       ) : (
         /* ENHANCED TOURNAMENT SUMMARY TABLES */
         <div className="space-y-4">
