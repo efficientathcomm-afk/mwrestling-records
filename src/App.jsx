@@ -2512,7 +2512,7 @@ function escapeHtmlStr(str) {
     .replace(/"/g, '&quot;');
 }
 
-function buildDualBoxScoreOutputs(comp, eventBouts) {
+function buildDualBoxScoreOutputs(comp, eventBouts, visualOpts = {}) {
   const ordered = eventBouts
     .slice()
     .sort((a, b) => (a.boutOrder || 0) - (b.boutOrder || 0));
@@ -2524,12 +2524,24 @@ function buildDualBoxScoreOutputs(comp, eventBouts) {
   const oppScore =
     comp.teamScoreOpp ?? varsity.reduce((s, b) => s + (Number(b.teamPtsAgainst) || 0), 0);
 
+  const gcColor = visualOpts.gcHex || '#8B1E24';
+  const oppColor = visualOpts.oppHex || '#1e293b';
+  const gcLogo = (visualOpts.gcLogoUrl || '').trim();
+  const oppLogo = (visualOpts.oppLogoUrl || '').trim();
+
   let runUs = 0;
   let runOpp = 0;
   const rowsWithRunning = varsity.map((b) => {
     runUs += Number(b.teamPtsFor) || 0;
     runOpp += Number(b.teamPtsAgainst) || 0;
     const isWin = b.result === 'W';
+    const winnerName = isWin ? b.wrestlerName : b.opponentName;
+    const winnerTeam = isWin ? 'Gettysburg' : oppDisplay;
+    const winnerColor = isWin ? gcColor : oppColor;
+    const loserName = isWin ? b.opponentName : b.wrestlerName;
+    const loserTeam = isWin ? oppDisplay : 'Gettysburg';
+    const loserColor = isWin ? oppColor : gcColor;
+
     const summaryLine =
       b.method === 'FOR'
         ? isWin
@@ -2541,6 +2553,13 @@ function buildDualBoxScoreOutputs(comp, eventBouts) {
 
     return {
       ...b,
+      isWin,
+      winnerName,
+      winnerTeam,
+      winnerColor,
+      loserName,
+      loserTeam,
+      loserColor,
       runUs,
       runOpp,
       summaryLine
@@ -2549,10 +2568,27 @@ function buildDualBoxScoreOutputs(comp, eventBouts) {
 
   const exhRows = exhibition.map((b) => {
     const isWin = b.result === 'W';
+    const winnerName = isWin ? b.wrestlerName : b.opponentName;
+    const winnerTeam = isWin ? 'Gettysburg' : oppDisplay;
+    const winnerColor = isWin ? gcColor : oppColor;
+    const loserName = isWin ? b.opponentName : b.wrestlerName;
+    const loserTeam = isWin ? oppDisplay : 'Gettysburg';
+    const loserColor = isWin ? oppColor : gcColor;
+
     const summaryLine = isWin
       ? `${b.wrestlerName} (GC) ${formatVerbFromMethod(b.method)} ${b.opponentName} (${oppDisplay}), ${b.scoreDetail}`
       : `${b.opponentName} (${oppDisplay}) ${formatVerbFromMethod(b.method)} ${b.wrestlerName} (GC), ${b.scoreDetail}`;
-    return { ...b, summaryLine };
+    return {
+      ...b,
+      isWin,
+      winnerName,
+      winnerTeam,
+      winnerColor,
+      loserName,
+      loserTeam,
+      loserColor,
+      summaryLine
+    };
   });
 
   // Plain-text Sidearm recap lines
@@ -2568,30 +2604,120 @@ function buildDualBoxScoreOutputs(comp, eventBouts) {
       : [])
   ];
 
-  // Clean Sidearm Sports HTML snippet
+  // Enhanced Sidearm Sports HTML snippet with Team Scoreboard, Bout Table & Expandable Scoresheet Breakdowns
+  const gcBadgeHtml = `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${escapeHtmlStr(
+    gcColor
+  )};margin-right:6px;vertical-align:middle;"></span>`;
+  const oppBadgeHtml = `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${escapeHtmlStr(
+    oppColor
+  )};margin-right:6px;vertical-align:middle;"></span>`;
+
   const html = [
-    `<div class="gc-wrestling-boxscore">`,
-    `  <h3>Gettysburg ${escapeHtmlStr(usScore)}, ${escapeHtmlStr(oppDisplay)} ${escapeHtmlStr(oppScore)}</h3>`,
-    comp.date || comp.venue
-      ? `  <p><strong>${escapeHtmlStr([comp.date, comp.venue].filter(Boolean).join(' | '))}</strong></p>`
+    `<div style="font-family:Arial,sans-serif;border:1px solid #cbd5e1;border-radius:6px;overflow:hidden;margin-bottom:16px;">`,
+    `  <div style="background:#002F6C;color:#ffffff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">`,
+    `    <div style="display:flex;align-items:center;gap:10px;">`,
+    gcLogo
+      ? `      <img src="${escapeHtmlStr(
+          gcLogo
+        )}" alt="Gettysburg" style="height:34px;width:34px;object-fit:contain;background:#ffffff;border-radius:4px;padding:2px;" />`
       : '',
-    `  <table>`,
+    `      <div>`,
+    `        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:#fbbf24;font-weight:800;">Dual Meet Box Score</div>`,
+    `        <div style="font-size:16px;font-weight:800;">Gettysburg ${escapeHtmlStr(
+      usScore
+    )}, ${escapeHtmlStr(oppDisplay)} ${escapeHtmlStr(oppScore)}</div>`,
+    comp.date || comp.venue
+      ? `        <div style="font-size:11px;color:#e2e8f0;">${escapeHtmlStr(
+          [comp.date, comp.venue].filter(Boolean).join(' • ')
+        )}</div>`
+      : '',
+    `      </div>`,
+    `    </div>`,
+    oppLogo
+      ? `    <img src="${escapeHtmlStr(oppLogo)}" alt="${escapeHtmlStr(
+          oppDisplay
+        )}" style="height:34px;width:34px;object-fit:contain;background:#ffffff;border-radius:4px;padding:2px;" />`
+      : '',
+    `  </div>`,
+    `  <table style="width:100%;border-collapse:collapse;font-size:13px;">`,
     `    <thead>`,
-    `      <tr><th>Wt.</th><th>Match Result</th><th>GC</th><th>OPP</th></tr>`,
+    `      <tr style="background:#1e293b;color:#f8fafc;font-size:11px;text-transform:uppercase;">`,
+    `        <th style="padding:7px 8px;text-align:center;width:54px;">Wt.</th>`,
+    `        <th style="padding:7px 10px;text-align:left;">Match Result (Winner over Loser)</th>`,
+    `        <th style="padding:7px 10px;text-align:left;width:130px;">Result</th>`,
+    `        <th style="padding:7px 8px;text-align:center;width:48px;">GC</th>`,
+    `        <th style="padding:7px 8px;text-align:center;width:48px;">OPP</th>`,
+    `      </tr>`,
     `    </thead>`,
     `    <tbody>`,
-    ...rowsWithRunning.map(
-      (r) =>
-        `      <tr><td>${escapeHtmlStr(r.weight)}</td><td>${escapeHtmlStr(
-          r.summaryLine
-        )}</td><td>${r.runUs}</td><td>${r.runOpp}</td></tr>`
-    ),
-    ...exhRows.map(
-      (r) =>
-        `      <tr><td>*${escapeHtmlStr(r.weight)}</td><td>${escapeHtmlStr(
-          r.summaryLine
-        )} <em>(Exh.)</em></td><td>-</td><td>-</td></tr>`
-    ),
+    ...rowsWithRunning.map((r, idx) => {
+      const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      const wBadge = r.isWin ? gcBadgeHtml : oppBadgeHtml;
+      const lBadge = r.isWin ? oppBadgeHtml : gcBadgeHtml;
+      const matchupHtml =
+        r.method === 'FOR'
+          ? `${wBadge}<strong>${escapeHtmlStr(r.winnerName)}</strong> <span style="color:#64748b;">(${escapeHtmlStr(
+              r.winnerTeam
+            )})</span> wins by forfeit`
+          : `${wBadge}<strong>${escapeHtmlStr(r.winnerName)}</strong> <span style="color:#64748b;">(${escapeHtmlStr(
+              r.winnerTeam
+            )})</span> over ${lBadge}${escapeHtmlStr(
+              r.loserName
+            )} <span style="color:#64748b;">(${escapeHtmlStr(r.loserTeam)})</span>`;
+      const breakdownHtml =
+        r.method !== 'FOR' && (r.td || r.rv || r.esc || r.nf)
+          ? `<details style="margin-top:4px;font-size:11px;color:#475569;"><summary style="cursor:pointer;font-weight:700;color:#002F6C;">Scoresheet Breakdown</summary><div style="padding:4px 0 2px 0;">GC Scoring Actions &mdash; TD: <strong>${
+              r.td || 0
+            }</strong> | Rev: <strong>${r.rv || 0}</strong> | Esc: <strong>${
+              r.esc || 0
+            }</strong> | NF: <strong>${r.nf || 0}</strong></div></details>`
+          : '';
+      return [
+        `      <tr style="background:${rowBg};border-bottom:1px solid #e2e8f0;">`,
+        `        <td style="padding:7px 8px;text-align:center;font-weight:800;color:#002F6C;">${escapeHtmlStr(
+          r.weight
+        )}</td>`,
+        `        <td style="padding:7px 10px;color:#0f172a;">${matchupHtml}${breakdownHtml}</td>`,
+        `        <td style="padding:7px 10px;font-family:monospace;font-weight:700;color:#002F6C;white-space:nowrap;">${escapeHtmlStr(
+          r.scoreDetail
+        )}</td>`,
+        `        <td style="padding:7px 8px;text-align:center;font-weight:800;color:#0f172a;background:#f1f5f9;">${r.runUs}</td>`,
+        `        <td style="padding:7px 8px;text-align:center;font-weight:700;color:#475569;background:#f1f5f9;">${r.runOpp}</td>`,
+        `      </tr>`
+      ].join('\n');
+    }),
+    ...(exhRows.length
+      ? [
+          `      <tr style="background:#fef3c7;border-top:2px solid #f59e0b;border-bottom:1px solid #fde68a;">`,
+          `        <td colspan="5" style="padding:6px 10px;font-size:11px;font-weight:800;text-transform:uppercase;color:#78350f;">Extra Matches (Exhibition &mdash; Do Not Count Toward Team Score)</td>`,
+          `      </tr>`,
+          ...exhRows.map((r, idx) => {
+            const rowBg = idx % 2 === 0 ? '#fffbeb' : '#ffffff';
+            const wBadge = r.isWin ? gcBadgeHtml : oppBadgeHtml;
+            const lBadge = r.isWin ? oppBadgeHtml : gcBadgeHtml;
+            const matchupHtml = `${wBadge}<strong>${escapeHtmlStr(
+              r.winnerName
+            )}</strong> <span style="color:#64748b;">(${escapeHtmlStr(
+              r.winnerTeam
+            )})</span> over ${lBadge}${escapeHtmlStr(
+              r.loserName
+            )} <span style="color:#64748b;">(${escapeHtmlStr(r.loserTeam)})</span>`;
+            return [
+              `      <tr style="background:${rowBg};border-bottom:1px solid #e2e8f0;">`,
+              `        <td style="padding:6px 8px;text-align:center;font-weight:800;color:#92400e;">*${escapeHtmlStr(
+                r.weight
+              )}</td>`,
+              `        <td style="padding:6px 10px;color:#0f172a;">${matchupHtml}</td>`,
+              `        <td style="padding:6px 10px;font-family:monospace;font-weight:700;color:#002F6C;white-space:nowrap;">${escapeHtmlStr(
+                r.scoreDetail
+              )}</td>`,
+              `        <td style="padding:6px 8px;text-align:center;color:#94a3b8;">&mdash;</td>`,
+              `        <td style="padding:6px 8px;text-align:center;color:#94a3b8;">&mdash;</td>`,
+              `      </tr>`
+            ].join('\n');
+          })
+        ]
+      : []),
     `    </tbody>`,
     `  </table>`,
     `</div>`
@@ -2603,6 +2729,10 @@ function buildDualBoxScoreOutputs(comp, eventBouts) {
     oppDisplay,
     usScore,
     oppScore,
+    gcColor,
+    oppColor,
+    gcLogo,
+    oppLogo,
     rowsWithRunning,
     exhRows,
     plainText: plainLines.join('\n'),
@@ -2806,6 +2936,21 @@ function EventBoxScoresSection({
   const [selectedEventId, setSelectedEventId] = useState('');
   const [eventFilter, setEventFilter] = useState('all');
   const [showHtmlModal, setShowHtmlModal] = useState(false);
+  const [expandedBoutIds, setExpandedBoutIds] = useState(() => new Set());
+  const [showBrandingPanel, setShowBrandingPanel] = useState(false);
+  const [gcHex, setGcHex] = useState('#8B1E24');
+  const [oppHex, setOppHex] = useState('#1e3a8a');
+  const [gcLogoUrl, setGcLogoUrl] = useState('');
+  const [oppLogoUrl, setOppLogoUrl] = useState('');
+
+  function toggleBoutExpand(boutId) {
+    setExpandedBoutIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(boutId)) next.delete(boutId);
+      else next.add(boutId);
+      return next;
+    });
+  }
 
   const visibleEvents = useMemo(() => {
     return seasonComps.filter((c) => {
@@ -2826,8 +2971,13 @@ function EventBoxScoresSection({
 
   const dualBox = useMemo(() => {
     if (!activeEvent || activeEvent.eventType !== 'dual') return null;
-    return buildDualBoxScoreOutputs(activeEvent, eventBouts);
-  }, [activeEvent, eventBouts]);
+    return buildDualBoxScoreOutputs(activeEvent, eventBouts, {
+      gcHex,
+      oppHex,
+      gcLogoUrl,
+      oppLogoUrl
+    });
+  }, [activeEvent, eventBouts, gcHex, oppHex, gcLogoUrl, oppLogoUrl]);
 
   const tourneyBox = useMemo(() => {
     if (!activeEvent || activeEvent.eventType !== 'tournament') return null;
@@ -3012,6 +3162,19 @@ function EventBoxScoresSection({
                   {/* Export / Copy Actions */}
                   {eventBouts.length > 0 && (
                     <div className="flex flex-wrap gap-2">
+                      {activeEvent.eventType === 'dual' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowBrandingPanel((v) => !v)}
+                          className="inline-flex items-center gap-1.5 bg-red-900 hover:bg-red-800 text-red-100 border border-red-700 text-xs font-bold px-3 py-1.5 rounded-md cursor-pointer transition"
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full border border-white/60"
+                            style={{ backgroundColor: oppHex }}
+                          />
+                          Team Colors &amp; Logos
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => copyToClipboard(activePlainText, 'Recap Box Score Text')}
@@ -3032,6 +3195,74 @@ function EventBoxScoresSection({
                   )}
                 </div>
 
+                {/* Optional Team Logos & Hex Badge Customizer for Dual Meets */}
+                {activeEvent.eventType === 'dual' && showBrandingPanel && (
+                  <div className="bg-slate-50 border-b border-slate-200 px-5 py-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">
+                        Gettysburg Badge Hex
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={gcHex}
+                          onChange={(e) => setGcHex(e.target.value)}
+                          className="h-7 w-9 rounded border border-slate-300 cursor-pointer"
+                        />
+                        <input
+                          type="text"
+                          value={gcHex}
+                          onChange={(e) => setGcHex(e.target.value)}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">
+                        Gettysburg Logo URL (Opt.)
+                      </label>
+                      <input
+                        type="text"
+                        value={gcLogoUrl}
+                        onChange={(e) => setGcLogoUrl(e.target.value)}
+                        placeholder="https://..."
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">
+                        Opponent Badge Hex
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={oppHex}
+                          onChange={(e) => setOppHex(e.target.value)}
+                          className="h-7 w-9 rounded border border-slate-300 cursor-pointer"
+                        />
+                        <input
+                          type="text"
+                          value={oppHex}
+                          onChange={(e) => setOppHex(e.target.value)}
+                          className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">
+                        Opponent Logo URL (Opt.)
+                      </label>
+                      <input
+                        type="text"
+                        value={oppLogoUrl}
+                        onChange={(e) => setOppLogoUrl(e.target.value)}
+                        placeholder="https://..."
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {/* Box Score Body */}
                 <div className="p-5">
                   {eventBouts.length === 0 ? (
@@ -3050,50 +3281,223 @@ function EventBoxScoresSection({
                     </div>
                   ) : activeEvent.eventType === 'dual' && dualBox ? (
                     <div className="space-y-5">
-                      {/* 10-Weight Varsity Dual Table */}
-                      <div className="overflow-x-auto">
+                      {/* Dual Team Scoreboard Banner */}
+                      <div className="grid grid-cols-2 gap-3 bg-slate-900 text-white rounded-xl p-4 border border-slate-800">
+                        <div className="flex items-center justify-between gap-3 border-r border-slate-700 pr-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {dualBox.gcLogo ? (
+                              <img
+                                src={dualBox.gcLogo}
+                                alt="Gettysburg"
+                                className="h-9 w-9 rounded bg-white p-0.5 object-contain shrink-0"
+                              />
+                            ) : (
+                              <span
+                                className="h-8 w-8 rounded-lg flex items-center justify-center text-xs font-black text-white shrink-0 border border-white/20"
+                                style={{ backgroundColor: dualBox.gcColor }}
+                              >
+                                GC
+                              </span>
+                            )}
+                            <div className="truncate">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                                Gettysburg
+                              </div>
+                              <div className="text-xs sm:text-sm font-extrabold truncate">
+                                Bullets
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-2xl sm:text-3xl font-black text-amber-400">
+                            {dualBox.usScore}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3 pl-1">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {dualBox.oppLogo ? (
+                              <img
+                                src={dualBox.oppLogo}
+                                alt={dualBox.oppDisplay}
+                                className="h-9 w-9 rounded bg-white p-0.5 object-contain shrink-0"
+                              />
+                            ) : (
+                              <span
+                                className="h-8 w-8 rounded-lg flex items-center justify-center text-xs font-black text-white shrink-0 border border-white/20"
+                                style={{ backgroundColor: dualBox.oppColor }}
+                              >
+                                OPP
+                              </span>
+                            )}
+                            <div className="truncate">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Opponent
+                              </div>
+                              <div className="text-xs sm:text-sm font-extrabold truncate">
+                                {dualBox.oppDisplay}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-2xl sm:text-3xl font-black text-white">
+                            {dualBox.oppScore}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Expand / Collapse All Helper */}
+                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        <span>
+                          Click any bout row to expand its scoresheet breakdown &amp; team color
+                          badges.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const allIds = [...dualBox.rowsWithRunning, ...dualBox.exhRows].map(
+                              (b) => b.id
+                            );
+                            if (expandedBoutIds.size >= allIds.length) {
+                              setExpandedBoutIds(new Set());
+                            } else {
+                              setExpandedBoutIds(new Set(allIds));
+                            }
+                          }}
+                          className="font-bold text-red-900 hover:underline cursor-pointer"
+                        >
+                          {expandedBoutIds.size > 0 ? 'Collapse All' : 'Expand All Breakdowns'}
+                        </button>
+                      </div>
+
+                      {/* 10-Weight Varsity Dual Table with Expandable Scoresheet Rows */}
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg">
                         <table className="w-full text-xs border-collapse">
                           <thead>
-                            <tr className="border-b-2 border-slate-200 uppercase text-slate-500">
+                            <tr className="bg-slate-800 text-white uppercase text-[11px]">
                               <th className="py-2 px-2 text-center w-14">Wt.</th>
-                              <th className="py-2 px-3 text-left">Bout Summary</th>
-                              <th className="py-2 px-2 text-center">TD</th>
-                              <th className="py-2 px-2 text-center">R</th>
-                              <th className="py-2 px-2 text-center">E</th>
-                              <th className="py-2 px-2 text-center">NF</th>
+                              <th className="py-2 px-3 text-left">Winner over Loser</th>
+                              <th className="py-2 px-3 text-left w-32">Result</th>
                               <th className="py-2 px-2 text-center w-14">GC</th>
                               <th className="py-2 px-2 text-center w-14">OPP</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {dualBox.rowsWithRunning.map((r) => (
-                              <tr key={r.id} className="hover:bg-slate-50">
-                                <td className="py-2.5 px-2 text-center font-extrabold text-red-900">
-                                  {r.weight}
-                                </td>
-                                <td className="py-2.5 px-3 text-slate-900 font-medium">
-                                  {r.summaryLine}
-                                </td>
-                                <td className="py-2.5 px-2 text-center text-slate-600">
-                                  {r.td || 0}
-                                </td>
-                                <td className="py-2.5 px-2 text-center text-slate-600">
-                                  {r.rv || 0}
-                                </td>
-                                <td className="py-2.5 px-2 text-center text-slate-600">
-                                  {r.esc || 0}
-                                </td>
-                                <td className="py-2.5 px-2 text-center text-slate-600">
-                                  {r.nf || 0}
-                                </td>
-                                <td className="py-2.5 px-2 text-center font-extrabold text-slate-900 bg-slate-50">
-                                  {r.runUs}
-                                </td>
-                                <td className="py-2.5 px-2 text-center font-bold text-slate-600 bg-slate-50">
-                                  {r.runOpp}
-                                </td>
-                              </tr>
-                            ))}
+                          <tbody className="divide-y divide-slate-200">
+                            {dualBox.rowsWithRunning.map((r) => {
+                              const isExpanded = expandedBoutIds.has(r.id);
+                              return (
+                                <React.Fragment key={r.id}>
+                                  <tr
+                                    onClick={() => toggleBoutExpand(r.id)}
+                                    className="hover:bg-slate-50 cursor-pointer transition"
+                                  >
+                                    <td className="py-2.5 px-2 text-center font-extrabold text-red-900">
+                                      {r.weight}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-slate-900">
+                                      {r.method === 'FOR' ? (
+                                        <span>
+                                          <strong>{r.winnerName}</strong>{' '}
+                                          <span className="text-slate-500">({r.winnerTeam})</span>{' '}
+                                          wins by forfeit
+                                        </span>
+                                      ) : (
+                                        <span>
+                                          <strong>{r.winnerName}</strong>{' '}
+                                          <span className="text-slate-500">({r.winnerTeam})</span>{' '}
+                                          <span className="text-slate-500">over</span>{' '}
+                                          {r.loserName}{' '}
+                                          <span className="text-slate-500">({r.loserTeam})</span>
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                      {r.scoreDetail}
+                                    </td>
+                                    <td className="py-2.5 px-2 text-center font-extrabold text-slate-900 bg-slate-50">
+                                      {r.runUs}
+                                    </td>
+                                    <td className="py-2.5 px-2 text-center font-bold text-slate-600 bg-slate-50">
+                                      {r.runOpp}
+                                    </td>
+                                  </tr>
+
+                                  {isExpanded && (
+                                    <tr className="bg-slate-50/90">
+                                      <td />
+                                      <td colSpan={4} className="px-3 py-3">
+                                        <div className="bg-white rounded-lg border border-slate-200 p-3 space-y-2.5 shadow-xs">
+                                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                                                <span
+                                                  className="h-3 w-3 rounded-xs inline-block border border-black/15"
+                                                  style={{ backgroundColor: r.winnerColor }}
+                                                />
+                                                {r.winnerName} ({r.winnerTeam})
+                                              </span>
+                                              <span className="text-[11px] font-bold text-slate-400">
+                                                def.
+                                              </span>
+                                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                                                <span
+                                                  className="h-3 w-3 rounded-xs inline-block border border-black/15"
+                                                  style={{ backgroundColor: r.loserColor }}
+                                                />
+                                                {r.loserName} ({r.loserTeam})
+                                              </span>
+                                            </div>
+                                            <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                                              Team Pts: +{r.teamPtsFor || 0} GC / +
+                                              {r.teamPtsAgainst || 0} OPP
+                                            </span>
+                                          </div>
+
+                                          {r.method === 'FOR' ? (
+                                            <div className="text-[11px] text-slate-500 italic">
+                                              Forfeit victory — no mat scoring breakdown recorded.
+                                            </div>
+                                          ) : (
+                                            <div className="grid grid-cols-4 gap-2 text-center">
+                                              <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
+                                                <div className="text-[10px] font-bold uppercase text-slate-500">
+                                                  Takedowns
+                                                </div>
+                                                <div className="text-sm font-black text-slate-900">
+                                                  {r.td || 0}
+                                                </div>
+                                              </div>
+                                              <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
+                                                <div className="text-[10px] font-bold uppercase text-slate-500">
+                                                  Reversals
+                                                </div>
+                                                <div className="text-sm font-black text-slate-900">
+                                                  {r.rv || 0}
+                                                </div>
+                                              </div>
+                                              <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
+                                                <div className="text-[10px] font-bold uppercase text-slate-500">
+                                                  Escapes
+                                                </div>
+                                                <div className="text-sm font-black text-slate-900">
+                                                  {r.esc || 0}
+                                                </div>
+                                              </div>
+                                              <div className="bg-slate-50 rounded p-1.5 border border-slate-200">
+                                                <div className="text-[10px] font-bold uppercase text-slate-500">
+                                                  Nearfall
+                                                </div>
+                                                <div className="text-sm font-black text-slate-900">
+                                                  {r.nf || 0}
+                                                </div>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  )}
+                                </React.Fragment>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -3104,39 +3508,76 @@ function EventBoxScoresSection({
                           <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-900 mb-2">
                             Extra Matches (Exhibition — Do Not Count Toward Dual Score)
                           </h3>
-                          <div className="overflow-x-auto">
+                          <div className="overflow-x-auto border border-amber-200 rounded-lg">
                             <table className="w-full text-xs border-collapse">
                               <thead>
-                                <tr className="border-b border-slate-200 uppercase text-slate-500">
+                                <tr className="bg-amber-100/80 border-b border-amber-200 uppercase text-amber-950 text-[11px]">
                                   <th className="py-1.5 px-2 text-center w-14">Wt.</th>
-                                  <th className="py-1.5 px-3 text-left">Bout Summary</th>
-                                  <th className="py-1.5 px-2 text-center">TD</th>
-                                  <th className="py-1.5 px-2 text-center">R</th>
-                                  <th className="py-1.5 px-2 text-center">E</th>
-                                  <th className="py-1.5 px-2 text-center">NF</th>
+                                  <th className="py-1.5 px-3 text-left">Winner over Loser</th>
+                                  <th className="py-1.5 px-3 text-left w-32">Result</th>
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-slate-100">
-                                {dualBox.exhRows.map((r) => (
-                                  <tr key={r.id} className="bg-amber-50/40">
-                                    <td className="py-2 px-2 text-center font-extrabold text-amber-900">
-                                      *{r.weight}
-                                    </td>
-                                    <td className="py-2 px-3 text-slate-900">{r.summaryLine}</td>
-                                    <td className="py-2 px-2 text-center text-slate-600">
-                                      {r.td || 0}
-                                    </td>
-                                    <td className="py-2 px-2 text-center text-slate-600">
-                                      {r.rv || 0}
-                                    </td>
-                                    <td className="py-2 px-2 text-center text-slate-600">
-                                      {r.esc || 0}
-                                    </td>
-                                    <td className="py-2 px-2 text-center text-slate-600">
-                                      {r.nf || 0}
-                                    </td>
-                                  </tr>
-                                ))}
+                              <tbody className="divide-y divide-amber-100">
+                                {dualBox.exhRows.map((r) => {
+                                  const isExpanded = expandedBoutIds.has(r.id);
+                                  return (
+                                    <React.Fragment key={r.id}>
+                                      <tr
+                                        onClick={() => toggleBoutExpand(r.id)}
+                                        className="bg-amber-50/40 hover:bg-amber-50 cursor-pointer"
+                                      >
+                                        <td className="py-2 px-2 text-center font-extrabold text-amber-900">
+                                          *{r.weight}
+                                        </td>
+                                        <td className="py-2 px-3 text-slate-900">
+                                          <strong>{r.winnerName}</strong>{' '}
+                                          <span className="text-slate-500">({r.winnerTeam})</span>{' '}
+                                          <span className="text-slate-500">over</span>{' '}
+                                          {r.loserName}{' '}
+                                          <span className="text-slate-500">({r.loserTeam})</span>
+                                        </td>
+                                        <td className="py-2 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                          {r.scoreDetail}
+                                        </td>
+                                      </tr>
+                                      {isExpanded && (
+                                        <tr className="bg-amber-50/70">
+                                          <td />
+                                          <td colSpan={2} className="px-3 py-2.5">
+                                            <div className="bg-white rounded-lg border border-amber-200 p-2.5 space-y-2">
+                                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                                <span className="inline-flex items-center gap-1.5 font-extrabold text-slate-900">
+                                                  <span
+                                                    className="h-3 w-3 rounded-xs inline-block border border-black/15"
+                                                    style={{ backgroundColor: r.winnerColor }}
+                                                  />
+                                                  {r.winnerName} ({r.winnerTeam})
+                                                </span>
+                                                <span className="text-slate-400 font-bold">
+                                                  def.
+                                                </span>
+                                                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                                                  <span
+                                                    className="h-3 w-3 rounded-xs inline-block border border-black/15"
+                                                    style={{ backgroundColor: r.loserColor }}
+                                                  />
+                                                  {r.loserName} ({r.loserTeam})
+                                                </span>
+                                              </div>
+                                              <div className="text-[11px] text-slate-600">
+                                                Scoring Breakdown &mdash; TD:{' '}
+                                                <strong>{r.td || 0}</strong> &bull; Rev:{' '}
+                                                <strong>{r.rv || 0}</strong> &bull; Esc:{' '}
+                                                <strong>{r.esc || 0}</strong> &bull; NF:{' '}
+                                                <strong>{r.nf || 0}</strong>
+                                              </div>
+                                            </div>
+                                          </td>
+                                        </tr>
+                                      )}
+                                    </React.Fragment>
+                                  );
+                                })}
                               </tbody>
                             </table>
                           </div>
