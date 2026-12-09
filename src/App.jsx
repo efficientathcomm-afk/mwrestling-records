@@ -651,6 +651,14 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
   const wrestlerBoxes = Array.from(boxMap.values())
     .map((box) => {
       box.bouts.sort((a, b) => a.roundOrder - b.roundOrder || a.csvRowIndex - b.csvRowIndex);
+      let unlabelledSeq = 0;
+      box.bouts.forEach((b) => {
+        if (!b.round) {
+          unlabelledSeq++;
+          b.round = `Round ${unlabelledSeq}`;
+          b.roundOrder = unlabelledSeq * 10;
+        }
+      });
       return box;
     })
     .sort(
