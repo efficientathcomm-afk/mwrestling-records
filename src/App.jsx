@@ -683,7 +683,7 @@ function parseTrackDualResultLine(resLine) {
   if (/^For\.?$/i.test(s)) {
     return { method: 'FOR', scoreDetail: 'FOR', winnerScore: null, loserScore: null, durationSec: null };
   }
-  if (/^Fall\b/i.test(s)) {
+  if (/^(Fall|F|Pin)\b/i.test(s)) {
     return {
       method: 'FALL',
       scoreDetail: timeStr ? `FALL ${timeStr}` : 'FALL',
@@ -1051,6 +1051,7 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
       result: defaultOutcome,
       method: parsedRes.method,
       scoreDetail: parsedRes.scoreDetail,
+      durationSec: parsedRes.durationSec,
       td: totalActions > 0 ? sideStats.td : defaultOutcome === 'W' ? flatTelemetry.td : 0,
       rv: totalActions > 0 ? sideStats.rv : defaultOutcome === 'W' ? flatTelemetry.rv : 0,
       esc: totalActions > 0 ? sideStats.esc : defaultOutcome === 'W' ? flatTelemetry.esc : 0,
@@ -1060,7 +1061,7 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
 
   // Pass 1: Strict match (weight + wrestler + W/L + opponent name)
   // Pass 2: Relaxed match (weight + wrestler + opponent name + method, ignoring W/L orientation)
-  // Pass 3: Method + opponent last-name / fuzzy match
+  // Pass 3: Method + opponent last-name / fuzzy match (or exact pin duration match)
   const usedBoutIds = new Set();
   const matchedPairs = parsedEntries.map((entry) => ({
     ...entry,
@@ -1087,6 +1088,17 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
         }
         if (!relaxedOutcome && b.result !== pair.result) return false;
         if (relaxedOutcome && b.method !== pair.method && pair.method !== 'DEC') return false;
+
+        // Exact pin duration match for same wrestler & weight class
+        if (
+          pair.method === 'FALL' &&
+          b.method === 'FALL' &&
+          pair.durationSec != null &&
+          b.durationSec != null &&
+          Math.abs(Number(pair.durationSec) - Number(b.durationSec)) <= 2
+        ) {
+          return true;
+        }
 
         const bOppNorm = normalizePersonKey(b.opponentName);
         if (bOppNorm === oppNorm) return true;
