@@ -337,6 +337,16 @@ function parseBooleanFlag(val) {
 // FLOWRESTLING TOURNAMENT CSV PARSER (12-COLUMN FLO EXPORT FORMAT)
 // Date | Weight | Round | Winning Wrestler | Winning Team | Result | Win Type | Losing Wrestler | Losing Team | City | State | Event
 // ============================================================================
+function unwrapFormulaCell(raw) {
+  let s = String(raw ?? '').trim();
+  if (/^=\s*"/.test(s) && s.endsWith('"')) {
+    s = s.replace(/^=\s*"/, '').slice(0, -1).replace(/""/g, '"').trim();
+  } else if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    s = s.slice(1, -1).replace(/""/g, '"').trim();
+  }
+  return s;
+}
+
 function parseDelimitedRows(rawText) {
   const cleanText = String(rawText || '').replace(/^\uFEFF/, '');
   const firstNonEmpty = cleanText.split(/\r?\n/).find((l) => l.trim().length > 0) || '';
@@ -361,11 +371,11 @@ function parseDelimitedRows(rawText) {
         inQuotes = !inQuotes;
       }
     } else if (ch === delimiter && !inQuotes) {
-      row.push(cell.trim());
+      row.push(unwrapFormulaCell(cell));
       cell = '';
     } else if ((ch === '\n' || (ch === '\r' && next === '\n')) && !inQuotes) {
       if (ch === '\r') i++;
-      row.push(cell.trim());
+      row.push(unwrapFormulaCell(cell));
       if (row.some((v) => v.length > 0)) rows.push(row);
       row = [];
       cell = '';
@@ -375,7 +385,7 @@ function parseDelimitedRows(rawText) {
   }
 
   if (cell.length > 0 || row.length > 0) {
-    row.push(cell.trim());
+    row.push(unwrapFormulaCell(cell));
     if (row.some((v) => v.length > 0)) rows.push(row);
   }
   return rows;
