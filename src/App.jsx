@@ -2350,10 +2350,11 @@ export default function App() {
             onNotify={setStatusBanner}
           />
         ) : (
-          <PillarRoadmapView
-            pillarId={activePillar}
-            onBackHome={() => setActivePillar('home')}
-            onOpenMaster={() => setActivePillar('master')}
+          <RecordBookSection
+            seasons={seasons}
+            allRoster={roster}
+            allBouts={bouts}
+            onNotify={setStatusBanner}
           />
         )}
       </main>
@@ -2450,16 +2451,16 @@ function FivePillarLandingPage({
     },
     {
       id: 'records',
-      step: 'PILLAR 5 • PHASE 5',
+      step: 'PILLAR 5 • ACTIVE',
       title: 'Record Book & Bout History',
       subtitle: 'All-Time Leaderboards & Weight-Class Filterable History',
       description:
-        'Explore complete bout-by-bout athlete histories, career win streaks, and all-time school records filterable by weight class and era.',
+        'Explore career and single-season leaderboards filterable by weight class, longest win streaks, fastest pins, and complete athlete bout histories.',
       icon: BookOpen,
-      status: 'Planned',
-      statusClass: 'bg-slate-100 text-slate-700 border-slate-300',
-      metric: '125–285 + Historical Weights',
-      actionLabel: 'View Record Book Spec'
+      status: 'Ready',
+      statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      metric: '125–285 • Career & Season',
+      actionLabel: 'Open Record Book'
     }
   ];
 
@@ -4980,7 +4981,909 @@ function SeasonCareerCompilerSection({
 }
 
 // ============================================================================
-// 8. ROADMAP PILLAR VIEW (PHASE 5)
+// 8. PILLAR 5: RECORD BOOK & COMPLETE BOUT HISTORY EXPLORER
+// ============================================================================
+const RECORD_CATEGORIES = [
+  { id: 'wins', label: 'Most Wins', unit: 'Wins' },
+  { id: 'winPct', label: 'Highest Win % (Min. 10 Bouts)', unit: 'Win %' },
+  { id: 'falls', label: 'Most Pins (Falls)', unit: 'Falls' },
+  { id: 'fastestPin', label: 'Fastest Pin', unit: 'Pin Time' },
+  { id: 'tf', label: 'Most Technical Falls', unit: 'Tech Falls' },
+  { id: 'bonusWins', label: 'Most Bonus-Point Wins (F/TF/MD)', unit: 'Bonus Wins' },
+  { id: 'dualWins', label: 'Most Dual Meet Wins', unit: 'Dual Wins' },
+  { id: 'streak', label: 'Longest Winning Streak', unit: 'Consecutive Wins' },
+  { id: 'td', label: 'Most Takedowns', unit: 'Takedowns' },
+  { id: 'nf', label: 'Most Nearfalls', unit: 'Nearfalls' }
+];
+
+function computeLongestWinStreak(orderedBouts) {
+  let best = 0;
+  let curr = 0;
+  for (const b of orderedBouts) {
+    if (b.result === 'W') {
+      curr++;
+      if (curr > best) best = curr;
+    } else if (b.result === 'L') {
+      curr = 0;
+    }
+  }
+  return best;
+}
+
+function buildRecordLeaderboardSidearmHtml(title, subtitle, entries) {
+  const rowsHtml = entries
+    .map((e, idx) => {
+      const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      const rankBg =
+        idx === 0
+          ? 'background:#fbbf24;color:#451a03;'
+          : idx === 1
+          ? 'background:#e2e8f0;color:#0f172a;'
+          : idx === 2
+          ? 'background:#fed7aa;color:#431407;'
+          : '';
+      return `<tr style="background:${bg};border-bottom:1px solid #e2e8f0;">
+      <td style="padding:7px 10px;text-align:center;font-weight:800;width:52px;${rankBg}">${
+        idx + 1
+      }</td>
+      <td style="padding:7px 10px;font-weight:700;color:#0f172a;">${escapeHtml(e.wrestlerName)}</td>
+      <td style="padding:7px 10px;text-align:center;color:#334155;">${escapeHtml(e.spanLabel)}</td>
+      <td style="padding:7px 10px;text-align:center;color:#334155;">${escapeHtml(e.weightLabel)}</td>
+      <td style="padding:7px 10px;text-align:center;color:#475569;">${escapeHtml(e.recordLabel)}</td>
+      <td style="padding:7px 10px;text-align:right;font-family:monospace;font-weight:800;color:#002F6C;">${escapeHtml(
+        e.displayValue
+      )}</td>
+    </tr>`;
+    })
+    .join('\n');
+
+  return `<table style="width:100%;border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px;border:1px solid #cbd5e1;max-width:860px;">
+  <thead>
+    <tr style="background:#002F6C;color:#ffffff;">
+      <th colspan="6" style="padding:10px 12px;text-align:left;font-size:14px;font-weight:800;">Gettysburg Wrestling Record Book — ${escapeHtml(
+        title
+      )} <span style="font-size:12px;font-weight:600;color:#cbd5e1;">(${escapeHtml(
+    subtitle
+  )})</span></th>
+    </tr>
+    <tr style="background:#1e293b;color:#f8fafc;font-size:11px;text-transform:uppercase;">
+      <th style="padding:6px 10px;text-align:center;">Rank</th>
+      <th style="padding:6px 10px;text-align:left;">Wrestler</th>
+      <th style="padding:6px 10px;text-align:center;">Season(s)</th>
+      <th style="padding:6px 10px;text-align:center;">Wt</th>
+      <th style="padding:6px 10px;text-align:center;">Record</th>
+      <th style="padding:6px 10px;text-align:right;">Mark</th>
+    </tr>
+  </thead>
+  <tbody>
+${rowsHtml}
+  </tbody>
+</table>`;
+}
+
+function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
+  const [recordView, setRecordView] = useState('leaderboards'); // 'leaderboards' | 'history'
+  const [recordScope, setRecordScope] = useState('career'); // 'career' | 'single_season'
+  const [weightFilter, setWeightFilter] = useState('ALL');
+  const [categoryId, setCategoryId] = useState('wins');
+  const [includeExhibitions, setIncludeExhibitions] = useState(true);
+  const [selectedAthleteId, setSelectedAthleteId] = useState('');
+  const [historySearch, setHistorySearch] = useState('');
+  const [showHtmlModal, setShowHtmlModal] = useState(false);
+
+  const rosterMap = useMemo(() => {
+    const m = new Map();
+    for (const r of allRoster) m.set(r.id, r);
+    return m;
+  }, [allRoster]);
+
+  const validBouts = useMemo(() => {
+    return allBouts.filter((b) => {
+      if (String(b.method || '').toUpperCase() === 'BYE' || b.result === 'BYE') return false;
+      if (!includeExhibitions && b.isExhibition) return false;
+      if (weightFilter !== 'ALL' && String(b.weight) !== String(weightFilter)) return false;
+      return true;
+    });
+  }, [allBouts, includeExhibitions, weightFilter]);
+
+  const leaderboardEntries = useMemo(() => {
+    const groups = new Map();
+
+    for (const b of validBouts) {
+      const athKey = b.athleteId || slugifyId('wrestler', b.wrestlerName);
+      const groupKey = recordScope === 'career' ? athKey : `${athKey}__${b.seasonId || 'unknown'}`;
+
+      if (!groups.has(groupKey)) {
+        const profile = rosterMap.get(athKey);
+        groups.set(groupKey, {
+          groupKey,
+          athleteId: athKey,
+          wrestlerName: profile?.name || b.wrestlerName || 'Unknown',
+          seasonsSet: new Set(b.seasonId ? [b.seasonId] : []),
+          weightsSet: new Set(b.weight ? [String(b.weight)] : []),
+          bouts: [],
+          wins: 0,
+          losses: 0,
+          dualWins: 0,
+          falls: 0,
+          tf: 0,
+          md: 0,
+          td: 0,
+          nf: 0,
+          fastestPinSec: null,
+          fastestPinOpp: ''
+        });
+      }
+
+      const g = groups.get(groupKey);
+      if (b.seasonId) g.seasonsSet.add(b.seasonId);
+      if (b.weight) g.weightsSet.add(String(b.weight));
+      g.bouts.push(b);
+
+      const method = String(b.method || '').toUpperCase();
+      const dur = b.durationSec != null && Number(b.durationSec) > 0 ? Number(b.durationSec) : null;
+
+      if (b.result === 'W') {
+        g.wins++;
+        if (b.eventType === 'dual') g.dualWins++;
+        if (method === 'FALL' || method === 'F' || method === 'PIN') {
+          g.falls++;
+          if (dur != null && (g.fastestPinSec == null || dur < g.fastestPinSec)) {
+            g.fastestPinSec = dur;
+            g.fastestPinOpp = b.opponentName || '';
+          }
+        } else if (method === 'TF') {
+          g.tf++;
+        } else if (method === 'MD') {
+          g.md++;
+        }
+      } else if (b.result === 'L') {
+        g.losses++;
+      }
+
+      g.td += Number(b.td || 0);
+      g.nf += Number(b.nf || 0);
+    }
+
+    const list = Array.from(groups.values()).map((g) => {
+      g.bouts.sort(
+        (a, b) =>
+          (a.date || '').localeCompare(b.date || '') ||
+          (a.boutOrder || 0) - (b.boutOrder || 0) ||
+          (a.roundOrder || 0) - (b.roundOrder || 0)
+      );
+      const total = g.wins + g.losses;
+      const winPct = total > 0 ? (g.wins / total) * 100 : 0;
+      const bonusWins = g.falls + g.tf + g.md;
+      const streak = computeLongestWinStreak(g.bouts);
+      const seasonsArr = Array.from(g.seasonsSet).sort();
+      const spanLabel =
+        recordScope === 'single_season'
+          ? seasonsArr[0] || '—'
+          : seasonsArr.length > 1
+          ? `${seasonsArr[0]} to ${seasonsArr[seasonsArr.length - 1]}`
+          : seasonsArr[0] || '—';
+      const weightLabel = Array.from(g.weightsSet)
+        .sort((a, b) => Number(a) - Number(b))
+        .join('/');
+
+      let metricVal = 0;
+      let displayValue = '0';
+
+      if (categoryId === 'wins') {
+        metricVal = g.wins;
+        displayValue = `${g.wins}`;
+      } else if (categoryId === 'winPct') {
+        metricVal = total >= 10 ? winPct : -1;
+        displayValue = `${winPct.toFixed(1)}%`;
+      } else if (categoryId === 'falls') {
+        metricVal = g.falls;
+        displayValue = `${g.falls}`;
+      } else if (categoryId === 'fastestPin') {
+        metricVal = g.fastestPinSec != null ? -g.fastestPinSec : -999999;
+        displayValue =
+          g.fastestPinSec != null
+            ? `${formatDuration(g.fastestPinSec)}${g.fastestPinOpp ? ` (vs. ${g.fastestPinOpp})` : ''}`
+            : '—';
+      } else if (categoryId === 'tf') {
+        metricVal = g.tf;
+        displayValue = `${g.tf}`;
+      } else if (categoryId === 'bonusWins') {
+        metricVal = bonusWins;
+        displayValue = `${bonusWins}`;
+      } else if (categoryId === 'dualWins') {
+        metricVal = g.dualWins;
+        displayValue = `${g.dualWins}`;
+      } else if (categoryId === 'streak') {
+        metricVal = streak;
+        displayValue = `${streak}`;
+      } else if (categoryId === 'td') {
+        metricVal = g.td;
+        displayValue = `${g.td}`;
+      } else if (categoryId === 'nf') {
+        metricVal = g.nf;
+        displayValue = `${g.nf}`;
+      }
+
+      return {
+        ...g,
+        total,
+        winPct,
+        bonusWins,
+        streak,
+        spanLabel,
+        weightLabel: weightLabel || '—',
+        recordLabel: `${g.wins}-${g.losses}`,
+        metricVal,
+        displayValue
+      };
+    });
+
+    return list
+      .filter((item) => {
+        if (categoryId === 'winPct') return item.total >= 10;
+        if (categoryId === 'fastestPin') return item.fastestPinSec != null;
+        return item.metricVal > 0;
+      })
+      .sort((a, b) => b.metricVal - a.metricVal || b.wins - a.wins || a.losses - b.losses)
+      .slice(0, 25);
+  }, [validBouts, rosterMap, recordScope, categoryId]);
+
+  // Complete Career Bout History for selected athlete
+  const allAthleteOptions = useMemo(() => {
+    const map = new Map();
+    for (const r of allRoster) {
+      map.set(r.id, { id: r.id, name: r.name, weight: r.weight || '' });
+    }
+    for (const b of allBouts) {
+      const id = b.athleteId || slugifyId('wrestler', b.wrestlerName);
+      if (!map.has(id)) {
+        map.set(id, { id, name: b.wrestlerName || 'Unknown', weight: b.weight || '' });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [allRoster, allBouts]);
+
+  const activeAthleteId = selectedAthleteId || allAthleteOptions[0]?.id || '';
+  const activeAthleteProfile = rosterMap.get(activeAthleteId) || null;
+
+  const athleteCareerHistory = useMemo(() => {
+    if (!activeAthleteId) return null;
+    const q = historySearch.trim().toLowerCase();
+    const myBouts = allBouts
+      .filter((b) => {
+        const id = b.athleteId || slugifyId('wrestler', b.wrestlerName);
+        return id === activeAthleteId;
+      })
+      .sort(
+        (a, b) =>
+          (a.date || '').localeCompare(b.date || '') ||
+          (a.boutOrder || 0) - (b.boutOrder || 0) ||
+          (a.roundOrder || 0) - (b.roundOrder || 0)
+      );
+
+    const bySeason = new Map();
+    let wins = 0;
+    let losses = 0;
+    let falls = 0;
+    let tf = 0;
+    let md = 0;
+    let dec = 0;
+    let td = 0;
+    let rv = 0;
+    let esc = 0;
+    let nf = 0;
+    let fastestPinSec = null;
+
+    for (const b of myBouts) {
+      if (String(b.method || '').toUpperCase() === 'BYE' || b.result === 'BYE') continue;
+      const sId = b.seasonId || 'Unknown';
+      if (!bySeason.has(sId)) {
+        bySeason.set(sId, {
+          seasonId: sId,
+          weights: new Set(),
+          wins: 0,
+          losses: 0,
+          dualW: 0,
+          dualL: 0,
+          tourneyW: 0,
+          tourneyL: 0,
+          falls: 0,
+          tf: 0,
+          md: 0,
+          dec: 0,
+          td: 0,
+          nf: 0
+        });
+      }
+      const sr = bySeason.get(sId);
+      if (b.weight) sr.weights.add(String(b.weight));
+
+      const m = String(b.method || '').toUpperCase();
+      const dur = b.durationSec != null && Number(b.durationSec) > 0 ? Number(b.durationSec) : null;
+
+      if (b.result === 'W') {
+        wins++;
+        sr.wins++;
+        if (b.eventType === 'dual') sr.dualW++;
+        else sr.tourneyW++;
+
+        if (m === 'FALL' || m === 'F' || m === 'PIN') {
+          falls++;
+          sr.falls++;
+          if (dur != null && (fastestPinSec == null || dur < fastestPinSec)) {
+            fastestPinSec = dur;
+          }
+        } else if (m === 'TF') {
+          tf++;
+          sr.tf++;
+        } else if (m === 'MD') {
+          md++;
+          sr.md++;
+        } else if (m === 'DEC') {
+          dec++;
+          sr.dec++;
+        }
+      } else if (b.result === 'L') {
+        losses++;
+        sr.losses++;
+        if (b.eventType === 'dual') sr.dualL++;
+        else sr.tourneyL++;
+      }
+
+      td += Number(b.td || 0);
+      rv += Number(b.rv || 0);
+      esc += Number(b.esc || 0);
+      nf += Number(b.nf || 0);
+      sr.td += Number(b.td || 0);
+      sr.nf += Number(b.nf || 0);
+    }
+
+    const filteredBouts = myBouts.filter((b) => {
+      if (!q) return true;
+      return (
+        String(b.opponentName || '').toLowerCase().includes(q) ||
+        String(b.opponentSchool || '').toLowerCase().includes(q) ||
+        String(b.competitionName || '').toLowerCase().includes(q) ||
+        String(b.scoreDetail || '').toLowerCase().includes(q)
+      );
+    });
+
+    const seasonBreakdown = Array.from(bySeason.values()).sort((a, b) =>
+      a.seasonId.localeCompare(b.seasonId)
+    );
+
+    return {
+      wrestlerName:
+        activeAthleteProfile?.name ||
+        myBouts[0]?.wrestlerName ||
+        allAthleteOptions.find((o) => o.id === activeAthleteId)?.name ||
+        'Wrestler',
+      wins,
+      losses,
+      falls,
+      tf,
+      md,
+      dec,
+      td,
+      rv,
+      esc,
+      nf,
+      fastestPinLabel: fastestPinSec != null ? formatDuration(fastestPinSec) : '—',
+      longestStreak: computeLongestWinStreak(myBouts),
+      seasonBreakdown,
+      filteredBouts,
+      totalBouts: myBouts.length
+    };
+  }, [activeAthleteId, activeAthleteProfile, allBouts, allAthleteOptions, historySearch]);
+
+  const activeCategoryObj =
+    RECORD_CATEGORIES.find((c) => c.id === categoryId) || RECORD_CATEGORIES[0];
+  const scopeSubtitle = `${recordScope === 'career' ? 'Career' : 'Single-Season'} • ${
+    weightFilter === 'ALL' ? 'All Weight Classes' : `${weightFilter} lbs`
+  }`;
+
+  const sidearmRecordHtml = useMemo(
+    () =>
+      buildRecordLeaderboardSidearmHtml(
+        activeCategoryObj.label,
+        scopeSubtitle,
+        leaderboardEntries
+      ),
+    [activeCategoryObj, scopeSubtitle, leaderboardEntries]
+  );
+
+  function handleExportLeaderboardCsv() {
+    if (!leaderboardEntries.length) return;
+    const headers = ['Rank', 'Wrestler', 'Season(s)', 'Weight(s)', 'Record', activeCategoryObj.unit];
+    const lines = [
+      headers.join(','),
+      ...leaderboardEntries.map((e, i) =>
+        [
+          i + 1,
+          `"${e.wrestlerName.replace(/"/g, '""')}"`,
+          `"${e.spanLabel}"`,
+          `"${e.weightLabel}"`,
+          `"${e.recordLabel}"`,
+          `"${e.displayValue.replace(/"/g, '""')}"`
+        ].join(',')
+      )
+    ].join('\n');
+    downloadTextFile(
+      `gettysburg_record_book_${recordScope}_${categoryId}_${weightFilter.toLowerCase()}.csv`,
+      lines,
+      'text/csv;charset=utf-8;'
+    );
+    onNotify?.(`Exported ${leaderboardEntries.length} record book entries.`);
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* TOP NAVIGATION BAR */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setRecordView('leaderboards')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold border transition cursor-pointer ${
+              recordView === 'leaderboards'
+                ? 'bg-red-900 text-white border-red-900'
+                : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+            }`}
+          >
+            {renderLucideIcon(Trophy, 'h-4 w-4')}
+            Record Book Leaderboards
+          </button>
+          <button
+            type="button"
+            onClick={() => setRecordView('history')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold border transition cursor-pointer ${
+              recordView === 'history'
+                ? 'bg-red-900 text-white border-red-900'
+                : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+            }`}
+          >
+            {renderLucideIcon(BookOpen, 'h-4 w-4')}
+            Wrestler Career Bout History
+          </button>
+        </div>
+
+        {recordView === 'leaderboards' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportLeaderboardCsv}
+              className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold px-2.5 py-1.5 rounded-md cursor-pointer"
+            >
+              {renderLucideIcon(Download, 'h-3.5 w-3.5')}
+              CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowHtmlModal(true)}
+              className="bg-red-900 hover:bg-red-800 text-white text-xs font-bold px-3 py-1.5 rounded-md cursor-pointer"
+            >
+              Sidearm HTML
+            </button>
+          </div>
+        )}
+      </div>
+
+      {recordView === 'leaderboards' ? (
+        <>
+          {/* LEADERBOARD FILTERS */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block font-bold uppercase text-slate-500 mb-1">Record Scope</label>
+              <select
+                value={recordScope}
+                onChange={(e) => setRecordScope(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 font-bold text-slate-900"
+              >
+                <option value="career">All-Time Career Leaders</option>
+                <option value="single_season">Single-Season Leaders</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-bold uppercase text-slate-500 mb-1">Weight Class</label>
+              <select
+                value={weightFilter}
+                onChange={(e) => setWeightFilter(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 font-bold text-slate-900"
+              >
+                <option value="ALL">All Weight Classes</option>
+                {WEIGHT_CLASSES.map((w) => (
+                  <option key={w} value={w}>
+                    {w} lbs
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-bold uppercase text-slate-500 mb-1">
+                Statistical Category
+              </label>
+              <select
+                value={categoryId}
+                onChange={(e) => setCategoryId(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 font-bold text-red-950"
+              >
+                {RECORD_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-end pb-1.5">
+              <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeExhibitions}
+                  onChange={(e) => setIncludeExhibitions(e.target.checked)}
+                />
+                Include Extra / Exhibition (*) Bouts
+              </label>
+            </div>
+          </div>
+
+          {/* LEADERBOARD TABLE */}
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+            <div className="bg-[#002F6C] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="font-extrabold text-sm">
+                {activeCategoryObj.label}{' '}
+                <span className="text-xs font-semibold text-sky-200">({scopeSubtitle})</span>
+              </div>
+              <div className="text-xs text-sky-200">Top {leaderboardEntries.length} Ranked</div>
+            </div>
+
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-800 text-white uppercase text-[11px]">
+                  <th className="py-2.5 px-3 text-center w-14">Rank</th>
+                  <th className="py-2.5 px-3 text-left">Wrestler</th>
+                  <th className="py-2.5 px-3 text-center">Season(s)</th>
+                  <th className="py-2.5 px-3 text-center">Weight(s)</th>
+                  <th className="py-2.5 px-3 text-center">Record</th>
+                  <th className="py-2.5 px-4 text-right">{activeCategoryObj.unit}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {leaderboardEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-500">
+                      No qualifying bouts found for this filter combination yet.
+                    </td>
+                  </tr>
+                ) : (
+                  leaderboardEntries.map((entry, idx) => (
+                    <tr
+                      key={entry.groupKey}
+                      onClick={() => {
+                        setSelectedAthleteId(entry.athleteId);
+                        setRecordView('history');
+                      }}
+                      className="hover:bg-slate-50 cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3 text-center font-black">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded ${
+                            idx === 0
+                              ? 'bg-amber-400 text-amber-950'
+                              : idx === 1
+                              ? 'bg-slate-200 text-slate-900'
+                              : idx === 2
+                              ? 'bg-orange-200 text-orange-950'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 font-extrabold text-slate-900 hover:text-[#002F6C]">
+                        {entry.wrestlerName}
+                      </td>
+                      <td className="py-2.5 px-3 text-center text-slate-600">{entry.spanLabel}</td>
+                      <td className="py-2.5 px-3 text-center font-bold text-red-900">
+                        {entry.weightLabel}
+                      </td>
+                      <td className="py-2.5 px-3 text-center text-slate-700">
+                        {entry.recordLabel}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono font-black text-sm text-[#002F6C]">
+                        {entry.displayValue}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        /* WRESTLER CAREER PROFILE & COMPLETE BOUT HISTORY */
+        <div className="space-y-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                  Select Wrestler ({allAthleteOptions.length})
+                </label>
+                <select
+                  value={activeAthleteId}
+                  onChange={(e) => setSelectedAthleteId(e.target.value)}
+                  className="bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-xs sm:text-sm font-extrabold text-red-950 min-w-[240px]"
+                >
+                  {allAthleteOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.name} {opt.weight ? `(${opt.weight} lbs)` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="relative w-60">
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Filter opponent, event, or result..."
+                className="w-full rounded-md border border-slate-300 pl-7 pr-2.5 py-1.5 text-xs"
+              />
+              <span className="absolute left-2 top-2 text-slate-400">
+                {renderLucideIcon(Search, 'h-3.5 w-3.5')}
+              </span>
+            </div>
+          </div>
+
+          {athleteCareerHistory && (
+            <>
+              {/* CAREER PROFILE BANNER */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div>
+                    <h2 className="text-lg font-black text-slate-900">
+                      {athleteCareerHistory.wrestlerName}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      {[
+                        activeAthleteProfile?.hometown,
+                        activeAthleteProfile?.highSchool,
+                        activeAthleteProfile?.major
+                      ]
+                        .filter(Boolean)
+                        .join(' • ') || 'Career Bout-by-Bout Archive'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    <div className="bg-slate-100 px-3 py-1.5 rounded-lg text-center">
+                      <div className="text-[10px] font-bold uppercase text-slate-500">Career</div>
+                      <div className="font-black text-sm text-[#002F6C]">
+                        {athleteCareerHistory.wins}-{athleteCareerHistory.losses}
+                      </div>
+                    </div>
+                    <div className="bg-slate-100 px-3 py-1.5 rounded-lg text-center">
+                      <div className="text-[10px] font-bold uppercase text-slate-500">Pins</div>
+                      <div className="font-black text-sm text-red-900">
+                        {athleteCareerHistory.falls}
+                      </div>
+                    </div>
+                    <div className="bg-slate-100 px-3 py-1.5 rounded-lg text-center">
+                      <div className="text-[10px] font-bold uppercase text-slate-500">Fast Pin</div>
+                      <div className="font-black text-sm text-slate-900">
+                        {athleteCareerHistory.fastestPinLabel}
+                      </div>
+                    </div>
+                    <div className="bg-slate-100 px-3 py-1.5 rounded-lg text-center">
+                      <div className="text-[10px] font-bold uppercase text-slate-500">
+                        Best Streak
+                      </div>
+                      <div className="font-black text-sm text-emerald-700">
+                        {athleteCareerHistory.longestStreak}W
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* YEAR-BY-YEAR CAREER PROGRESSION TABLE */}
+                {athleteCareerHistory.seasonBreakdown.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100 border-b border-slate-200 uppercase text-[10px] text-slate-600">
+                          <th className="py-1.5 px-2.5 text-left">Season</th>
+                          <th className="py-1.5 px-2 text-center">Wt</th>
+                          <th className="py-1.5 px-2 text-center">Overall</th>
+                          <th className="py-1.5 px-2 text-center">Dual</th>
+                          <th className="py-1.5 px-2 text-center">Tourney</th>
+                          <th className="py-1.5 px-2 text-center">FALL</th>
+                          <th className="py-1.5 px-2 text-center">TF</th>
+                          <th className="py-1.5 px-2 text-center">MD</th>
+                          <th className="py-1.5 px-2 text-center">DEC</th>
+                          <th className="py-1.5 px-2 text-center">TD</th>
+                          <th className="py-1.5 px-2 text-center">NF</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {athleteCareerHistory.seasonBreakdown.map((sb) => (
+                          <tr key={sb.seasonId}>
+                            <td className="py-1.5 px-2.5 font-bold text-slate-900">{sb.seasonId}</td>
+                            <td className="py-1.5 px-2 text-center font-bold text-red-900">
+                              {Array.from(sb.weights).join('/') || '—'}
+                            </td>
+                            <td className="py-1.5 px-2 text-center font-extrabold text-[#002F6C]">
+                              {sb.wins}-{sb.losses}
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              {sb.dualW}-{sb.dualL}
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              {sb.tourneyW}-{sb.tourneyL}
+                            </td>
+                            <td className="py-1.5 px-2 text-center font-bold">{sb.falls}</td>
+                            <td className="py-1.5 px-2 text-center">{sb.tf}</td>
+                            <td className="py-1.5 px-2 text-center">{sb.md}</td>
+                            <td className="py-1.5 px-2 text-center">{sb.dec}</td>
+                            <td className="py-1.5 px-2 text-center">{sb.td}</td>
+                            <td className="py-1.5 px-2 text-center">{sb.nf}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* COMPLETE CHRONOLOGICAL BOUT LOG */}
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                <div className="bg-slate-800 text-white px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider flex justify-between">
+                  <span>Complete Bout-by-Bout History</span>
+                  <span>
+                    Showing {athleteCareerHistory.filteredBouts.length} of{' '}
+                    {athleteCareerHistory.totalBouts} Bouts
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 border-b border-slate-200 text-[10px] uppercase text-slate-600">
+                        <th className="py-2 px-2.5 text-left">Season</th>
+                        <th className="py-2 px-2.5 text-left">Date</th>
+                        <th className="py-2 px-2.5 text-left">Event</th>
+                        <th className="py-2 px-2 text-center">Wt</th>
+                        <th className="py-2 px-2.5 text-left">Round</th>
+                        <th className="py-2 px-2.5 text-left">Opponent</th>
+                        <th className="py-2 px-2 text-center">W/L</th>
+                        <th className="py-2 px-2.5 text-left">Result</th>
+                        <th className="py-2 px-2 text-center">TD</th>
+                        <th className="py-2 px-2 text-center">R</th>
+                        <th className="py-2 px-2 text-center">E</th>
+                        <th className="py-2 px-2 text-center">NF</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {athleteCareerHistory.filteredBouts.length === 0 ? (
+                        <tr>
+                          <td colSpan={12} className="py-6 text-center text-slate-500">
+                            No bouts logged for this wrestler yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        athleteCareerHistory.filteredBouts.map((b, idx) => (
+                          <tr key={b.id || idx} className="hover:bg-slate-50">
+                            <td className="py-1.5 px-2.5 text-slate-500 font-semibold whitespace-nowrap">
+                              {b.seasonId}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-slate-600 whitespace-nowrap">
+                              {formatDisplayDateMDY(b.date) || '—'}
+                            </td>
+                            <td className="py-1.5 px-2.5 font-semibold text-slate-800">
+                              {b.competitionName}
+                              {b.isExhibition && (
+                                <span className="ml-1.5 text-[10px] font-bold bg-amber-200 text-amber-950 px-1 py-0 rounded">
+                                  EXH
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2 text-center font-bold text-red-900">
+                              {b.weight}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-slate-600">{b.round || '—'}</td>
+                            <td className="py-1.5 px-2.5 text-slate-900">
+                              <strong>{b.opponentName}</strong>
+                              {b.opponentSchool && (
+                                <span className="text-slate-500"> ({b.opponentSchool})</span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2 text-center font-extrabold">
+                              <span
+                                className={
+                                  b.result === 'W'
+                                    ? 'text-emerald-700'
+                                    : b.result === 'L'
+                                    ? 'text-rose-700'
+                                    : 'text-slate-500'
+                                }
+                              >
+                                {b.result}
+                              </span>
+                            </td>
+                            <td className="py-1.5 px-2.5 font-mono font-bold text-[#002F6C]">
+                              {b.scoreDetail}
+                            </td>
+                            <td className="py-1.5 px-2 text-center">{b.td || 0}</td>
+                            <td className="py-1.5 px-2 text-center">{b.rv || 0}</td>
+                            <td className="py-1.5 px-2 text-center">{b.esc || 0}</td>
+                            <td className="py-1.5 px-2 text-center">{b.nf || 0}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* SIDEARM RECORD BOOK HTML MODAL */}
+      {showHtmlModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-3xl w-full p-5 shadow-2xl space-y-4 max-h-[88vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-base font-extrabold text-red-950">
+                Sidearm Sports Record Book HTML
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowHtmlModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                {renderLucideIcon(X, 'h-4 w-4')}
+              </button>
+            </div>
+            <div className="overflow-y-auto flex-1 border border-slate-200 rounded-lg p-4 bg-slate-50">
+              <div dangerouslySetInnerHTML={{ __html: sidearmRecordHtml }} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadTextFile(
+                    `gettysburg_records_${recordScope}_${categoryId}.html`,
+                    sidearmRecordHtml,
+                    'text/html;charset=utf-8;'
+                  )
+                }
+                className="px-3.5 py-2 rounded-md text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 cursor-pointer"
+              >
+                Download .HTML
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(sidearmRecordHtml);
+                  onNotify?.('Copied Sidearm record book table HTML to clipboard.');
+                }}
+                className="px-4 py-2 rounded-md text-xs font-bold bg-red-900 hover:bg-red-800 text-white cursor-pointer"
+              >
+                Copy HTML to Clipboard
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 9. MASTER DATA & SCHEDULE SECTION
 // ============================================================================
 function MasterDataSection({
   seasons,
