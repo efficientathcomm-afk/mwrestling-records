@@ -451,8 +451,14 @@ function parseFloScoreAndTime(rawResult, rawWinType) {
 
   const timeMatch = strippedTail.match(/(\d+):(\d{2})/);
   const durationSec = timeMatch ? Number(timeMatch[1]) * 60 + Number(timeMatch[2]) : null;
+  const formattedTime = timeMatch ? `${timeMatch[1]}:${timeMatch[2]}` : '';
 
-  const scoreDetail = strippedTail && strippedTail !== '0-0' ? `${method} ${strippedTail}` : method;
+  let scoreDetail = method;
+  if (method === 'F') {
+    scoreDetail = formattedTime ? `FALL ${formattedTime}` : 'FALL';
+  } else if (strippedTail && strippedTail !== '0-0') {
+    scoreDetail = `${method} ${strippedTail}`;
+  }
 
   return {
     method,
@@ -694,6 +700,20 @@ function formatDuration(sec) {
   const m = Math.floor(sec / 60);
   const s = String(Math.round(sec % 60)).padStart(2, '0');
   return `${m}:${s}`;
+}
+
+function getPlaceBadgeClass(placeFinish) {
+  const p = String(placeFinish || '').toLowerCase();
+  if (p.startsWith('1st')) {
+    return 'bg-amber-400 text-amber-950 border border-amber-500 shadow-xs';
+  }
+  if (p.startsWith('2nd')) {
+    return 'bg-slate-200 text-slate-900 border border-slate-400 shadow-xs';
+  }
+  if (p.startsWith('3rd')) {
+    return 'bg-orange-200 text-orange-950 border border-orange-400 shadow-xs';
+  }
+  return 'bg-sky-100 text-sky-950 border border-sky-300';
 }
 
 function readLocalJson(key, fallback) {
@@ -4011,7 +4031,11 @@ function MatchIngestionSection({
                             Record: {box.wins}-{box.losses}
                           </span>
                           {box.placeFinish && (
-                            <span className="bg-amber-400 text-slate-950 font-extrabold px-2 py-0.5 rounded">
+                            <span
+                              className={`font-extrabold px-2.5 py-0.5 rounded ${getPlaceBadgeClass(
+                                box.placeFinish
+                              )}`}
+                            >
                               {box.placeFinish} Place
                             </span>
                           )}
