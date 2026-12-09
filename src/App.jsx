@@ -1659,34 +1659,68 @@ export default function App() {
     const compMap = new Map(competitions.map((c) => [c.id, c]));
     const batch = writeBatch(db);
 
-    for (const row of rowsToCommit) {
+    for (let idx = 0; idx < rowsToCommit.length; idx++) {
+      const row = rowsToCommit[idx];
       let targetSeries = null;
       if (row.linkToSeriesId && seriesMap.has(row.linkToSeriesId)) {
-        targetSeries = seriesMap.get(row.linkToSeriesId);
+        const existingSeries = seriesMap.get(row.linkToSeriesId);
+        const existingTitle =
+          existingSeries.title ||
+          (Array.isArray(existingSeries.aliases) && existingSeries.aliases[0]) ||
+          canonicalizeEventTitle(row.name) ||
+          row.name;
         targetSeries = {
-          ...targetSeries,
+          ...existingSeries,
+          id: existingSeries.id,
+          title: existingTitle,
+          eventType: existingSeries.eventType || row.eventType,
           aliases: Array.from(
-            new Set([...(targetSeries.aliases || []), canonicalizeEventTitle(row.name), row.name])
+            new Set([
+              ...(existingSeries.aliases || []),
+              existingTitle,
+              canonicalizeEventTitle(row.name),
+              row.name
+            ].filter(Boolean))
           )
         };
       } else {
-        const resolved = resolveCanonicalEventSeries(row.name, row.eventType, Array.from(seriesMap.values()));
+        const resolved = resolveCanonicalEventSeries(
+          row.name,
+          row.eventType,
+          Array.from(seriesMap.values())
+        );
         if (resolved.series) {
-          targetSeries = resolved.series;
+          const resTitle =
+            resolved.series.title ||
+            (Array.isArray(resolved.series.aliases) && resolved.series.aliases[0]) ||
+            resolved.canonicalTitle ||
+            row.name;
+          targetSeries = {
+            ...resolved.series,
+            title: resTitle,
+            aliases: Array.from(
+              new Set([...(resolved.series.aliases || []), resTitle, row.name].filter(Boolean))
+            )
+          };
         } else {
-          const sId = slugifyId('series', resolved.canonicalTitle || row.name);
+          const cleanTitle = resolved.canonicalTitle || row.name || `Event ${idx + 1}`;
+          const sId =
+            slugifyId('series', cleanTitle) !== 'series_'
+              ? slugifyId('series', cleanTitle)
+              : `series_${Date.now()}_${idx}`;
           targetSeries = {
             id: sId,
-            title: resolved.canonicalTitle || row.name,
+            title: cleanTitle,
             eventType: row.eventType,
-            aliases: Array.from(new Set([resolved.canonicalTitle, row.name].filter(Boolean)))
+            aliases: Array.from(new Set([cleanTitle, row.name].filter(Boolean)))
           };
         }
       }
       seriesMap.set(targetSeries.id, targetSeries);
       batch.set(doc(db, EVENTS_COLLECTION, targetSeries.id), targetSeries, { merge: true });
 
-      const compId = slugifyId('comp', `${selectedSeason}_${row.date || 'tbd'}_${row.name}`);
+      const rawSlug = slugifyId('comp', `${selectedSeason}_${row.date || 'tbd'}_${row.name}`);
+      const compId = rawSlug !== 'comp_' ? rawSlug : `comp_${selectedSeason}_${Date.now()}_${idx}`;
       const prevComp = compMap.get(compId) || {};
       const updatedComp = {
         ...prevComp,
@@ -1701,7 +1735,7 @@ export default function App() {
         isConference: Boolean(row.isConference),
         isPostseason: Boolean(row.isPostseason),
         canonicalEventId: targetSeries.id,
-        canonicalEventTitle: targetSeries.title
+        canonicalEventTitle: targetSeries.title || row.name
       };
       compMap.set(compId, updatedComp);
       batch.set(doc(db, COMP_COLLECTION, compId), updatedComp, { merge: true });
@@ -1726,6 +1760,7 @@ export default function App() {
     } catch (err) {
       console.error('[mwrest] Bulk schedule write error:', err);
       setCloudStatus('error');
+      setStatusBanner(`Schedule imported locally (Firestore sync warning: ${err?.message})`);
     }
   }
 
@@ -7300,9 +7335,10 @@ function MasterDataSection({
               <button
                 type="button"
                 onClick={async () => {
-                  await onCommitBulkSchedule(pendingScheduleQueue);
+                  const queueSnapshot = [...pendingScheduleQueue];
                   setPendingScheduleQueue(null);
                   setBulkScheduleLines('');
+                  await onCommitBulkSchedule(queueSnapshot);
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-bold bg-red-900 hover:bg-red-800 text-white cursor-pointer"
               >
