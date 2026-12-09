@@ -682,14 +682,41 @@ function parsePeriodByPeriodSequence(scoringLines, gettIsTop) {
 
   for (const rawLine of scoringLines) {
     if (!rawLine || !rawLine.trim()) continue;
-    const parts = rawLine.split('\t');
-    const leftTokens = (parts[0] || '').trim().split(/\s+/).filter(Boolean);
-    const rightTokens = parts
-      .slice(1)
-      .join(' ')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
+
+    // Split on tab or 2+ spaces so left/top wrestler vs right/bottom wrestler actions separate cleanly
+    const hasLeadingIndent = /^\s+/.test(rawLine);
+    const segments = rawLine.includes('\t')
+      ? rawLine.split('\t')
+      : rawLine.trim().split(/\s{2,}/);
+
+    const leftTokens = [];
+    const rightTokens = [];
+
+    if (rawLine.includes('\t')) {
+      (segments[0] || '')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .forEach((t) => leftTokens.push(t));
+      segments
+        .slice(1)
+        .join(' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .forEach((t) => rightTokens.push(t));
+    } else if (segments.length === 1) {
+      const toks = segments[0].trim().split(/\s+/).filter(Boolean);
+      if (hasLeadingIndent) rightTokens.push(...toks);
+      else leftTokens.push(...toks);
+    } else {
+      segments.forEach((seg, idx) => {
+        const toks = seg.trim().split(/\s+/).filter(Boolean);
+        const isLeft = idx % 2 === 0 && !hasLeadingIndent;
+        if (isLeft) leftTokens.push(...toks);
+        else rightTokens.push(...toks);
+      });
+    }
 
     const allLineTokens = [...leftTokens, ...rightTokens];
     const isChoiceMarker = allLineTokens.some((t) => /^(Bot|Top|Neu|Def)$/i.test(t));
@@ -1947,7 +1974,8 @@ export default function App() {
         td: b.td || 0,
         rv: b.rv || 0,
         esc: b.esc || 0,
-        nf: b.nf || 0
+        nf: b.nf || 0,
+        periodLog: Array.isArray(b.periodLog) ? b.periodLog : []
       };
       batch.set(doc(db, BOUTS_COLLECTION, boutId), docObj, { merge: true });
       return docObj;
