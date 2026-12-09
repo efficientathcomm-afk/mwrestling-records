@@ -401,6 +401,104 @@ export default function App() {
     }
   }
 
+function normalizePersonKey(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function levenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+/**
+ * Resolves an incoming wrestler name against ALL seasons in master_roster.
+ * Returns { matchType: 'exact' | 'fuzzy' | 'new', athlete, candidates }
+ */
+export function resolveAthleteIdentity(rawName, allRoster) {
+  const norm = normalizePersonKey(rawName);
+  if (!norm) return { matchType: 'new', athlete: null, candidates: [] };
+
+  // 1. Exact canonical name or alias match across all seasons
+  for (const athlete of allRoster) {
+    const pool = [athlete.name, ...(athlete.aliases || [])].map(normalizePersonKey);
+    if (pool.includes(norm)) {
+      return { matchType: 'exact', athlete, candidates: [athlete] };
+    }
+  }
+
+  // 2. Fuzzy match: same last name + first initial OR edit distance <= 2
+  const parts = norm.split(' ');
+  const firstInit = parts[0]?.[0] || '';
+  const lastName = parts.slice(1).join(' ');
+
+  const candidates = allRoster.filter((athlete) => {
+    const aNorm = normalizePersonKey(athlete.name);
+    if (levenshtein(norm, aNorm) <= 2) return true;
+    const aParts = aNorm.split(' ');
+    const aFirstInit = aParts[0]?.[0] || '';
+    const aLastName = aParts.slice(1).join(' ');
+    return Boolean(lastName && aLastName === lastName && firstInit && firstInit === aFirstInit);
+  });
+
+  if (candidates.length > 0) {
+    return { matchType: 'fuzzy', athlete: candidates[0], candidates };
+  }
+
+  return { matchType: 'new', athlete: null, candidates: [] };
+}
+
+/**
+ * Merges a duplicate athlete record into the canonical primary athlete:
+ * - Combines seasons[], seasonMeta, and aliases[]
+ * - Preserves non-empty bio fields (height, hometown, highSchool, pronunciation)
+ * - Deletes the duplicate doc from master_roster
+ */
+export async function mergeDuplicateAthletes(db, primaryId, duplicateId, allRoster) {
+  if (!primaryId || !duplicateId || primaryId === duplicateId) return allRoster;
+  const primary = allRoster.find((a) => a.id === primaryId);
+  const dup = allRoster.find((a) => a.id === duplicateId);
+  if (!primary || !dup) return allRoster;
+
+  const merged = {
+    ...primary,
+    height: primary.height || dup.height || '',
+    hometown: primary.hometown || dup.hometown || '',
+    highSchool: primary.highSchool || dup.highSchool || '',
+    pronunciation: primary.pronunciation || dup.pronunciation || '',
+    seasons: Array.from(new Set([...(primary.seasons || []), ...(dup.seasons || [])])),
+    seasonMeta: { ...(dup.seasonMeta || {}), ...(primary.seasonMeta || {}) },
+    aliases: Array.from(
+      new Set([
+        ...(primary.aliases || []),
+        ...(dup.aliases || []),
+        dup.name,
+        dup.name.toLowerCase()
+      ])
+    )
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'master_roster', primaryId), merged, { merge: true });
+  batch.delete(doc(db, 'master_roster', duplicateId));
+  await batch.commit();
+
+  return [...allRoster.filter((a) => a.id !== primaryId && a.id !== duplicateId), merged];
+}
+  
   async function persistCompetitionItem(comp) {
     const id = comp.id || slugifyId('comp', `${comp.seasonId}_${comp.date}_${comp.name}`);
     const payload = {
