@@ -16,7 +16,6 @@ import {
   Search,
   X,
   Upload,
-  Award,
   ArrowRight,
   Home,
   CheckCircle2,
@@ -27,13 +26,13 @@ import {
   Flag,
   Layers,
   Trash2,
-  Plus,
   BookOpen,
   Cloud,
   CloudOff,
   Swords,
   ClipboardList,
-  ExternalLink
+  ExternalLink,
+  Download
 } from 'lucide-react';
 
 // Safe Lucide icon renderer (prevents React 18 UMD/ESM object-as-child errors)
@@ -122,6 +121,12 @@ function generateAliases(fullName) {
   return Array.from(set);
 }
 
+function normalizeWeightValue(raw) {
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (WEIGHT_CLASSES.includes(digits)) return digits;
+  return digits || '125';
+}
+
 function readLocalJson(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -129,6 +134,18 @@ function readLocalJson(key, fallback) {
   } catch {
     return fallback;
   }
+}
+
+function downloadTextFile(filename, content, mimeType = 'text/plain;charset=utf-8;') {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 // ============================================================================
@@ -185,7 +202,9 @@ export default function App() {
       setRoster(loadedRoster);
       setCompetitions(loadedComps);
       setCloudStatus('synced');
-      setCloudSourceDetail(`Connected to mwrest-records (${loadedRoster.length} athletes, ${loadedComps.length} events)`);
+      setCloudSourceDetail(
+        `Connected to mwrest-records (${loadedRoster.length} athletes, ${loadedComps.length} events)`
+      );
 
       localStorage.setItem(LS_KEYS.seasons, JSON.stringify(loadedSeasons));
       localStorage.setItem(LS_KEYS.roster, JSON.stringify(loadedRoster));
@@ -213,6 +232,7 @@ export default function App() {
         (a) =>
           String(a.name || '').toLowerCase().includes(q) ||
           String(a.weight || '').includes(q) ||
+          String(a.hometown || '').toLowerCase().includes(q) ||
           (a.aliases || []).some((al) => String(al).toLowerCase().includes(q))
       )
       .slice(0, 8);
@@ -258,6 +278,12 @@ export default function App() {
   async function persistRosterItem(item) {
     const id = item.id || slugifyId('wrestler', item.name);
     const payload = {
+      classYear: '',
+      weight: '125',
+      height: '',
+      hometown: '',
+      highSchool: '',
+      pronunciation: '',
       ...item,
       id,
       aliases: Array.from(new Set([...(item.aliases || []), ...generateAliases(item.name)]))
@@ -276,20 +302,52 @@ export default function App() {
     }
   }
 
+  /**
+   * Imports tab-separated (Excel/Google Sheets) lines with 7 roster columns:
+   * 0: Name | 1: Class | 2: Weight Class | 3: Height | 4: Hometown | 5: High School | 6: Pronunciation
+   * Also supports pipe-delimited or simple comma-delimited lines when no tabs are present.
+   */
   async function bulkImportRosterLines(rawLines) {
-    const parsed = rawLines
+    const lines = String(rawLines || '')
+      .replace(/\r/g, '')
       .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const parts = line.includes('|') ? line.split('|') : line.split(',');
-        const name = (parts[0] || '').trim();
-        const weight = WEIGHT_CLASSES.includes((parts[1] || '').trim()) ? parts[1].trim() : '125';
-        const classYear = (parts[2] || '').trim();
-        const hometown = parts.slice(3).join(',').trim();
-        return { name, weight, classYear, hometown };
-      })
-      .filter((x) => x.name);
+      .filter((line) => line.trim().length > 0);
+
+    if (!lines.length) return;
+
+    const parsed = [];
+    lines.forEach((line, idx) => {
+      let cols;
+      if (line.includes('\t')) {
+        cols = line.split('\t');
+      } else if (line.includes('|')) {
+        cols = line.split('|');
+      } else {
+        cols = line.split(',');
+      }
+
+      const name = (cols[0] || '').trim();
+      if (!name) return;
+
+      // Skip header row if pasted from Excel/Google Sheets
+      if (
+        idx === 0 &&
+        /^(name|wrestler|athlete|full\s*name)$/i.test(name) &&
+        /^(class|yr|year|wt|weight)/i.test((cols[1] || '').trim())
+      ) {
+        return;
+      }
+
+      parsed.push({
+        name,
+        classYear: (cols[1] || '').trim(),
+        weight: normalizeWeightValue(cols[2]),
+        height: (cols[3] || '').trim(),
+        hometown: (cols[4] || '').trim(),
+        highSchool: (cols[5] || '').trim(),
+        pronunciation: (cols[6] || '').trim()
+      });
+    });
 
     if (!parsed.length) return;
 
@@ -304,9 +362,12 @@ export default function App() {
         ...prev,
         id,
         name: row.name,
-        weight: row.weight || prev.weight || '125',
         classYear: row.classYear || prev.classYear || '',
+        weight: row.weight || prev.weight || '125',
+        height: row.height || prev.height || '',
         hometown: row.hometown || prev.hometown || '',
+        highSchool: row.highSchool || prev.highSchool || '',
+        pronunciation: row.pronunciation || prev.pronunciation || '',
         seasons: Array.from(seasonsSet),
         aliases: Array.from(new Set([...(prev.aliases || []), ...generateAliases(row.name)]))
       };
@@ -321,7 +382,7 @@ export default function App() {
     try {
       await batch.commit();
       setCloudStatus('synced');
-      setStatusBanner(`Imported ${parsed.length} wrestlers into ${selectedSeason}.`);
+      setStatusBanner(`Imported ${parsed.length} wrestlers (7-field schema) into ${selectedSeason}.`);
     } catch (err) {
       console.error('[mwrest] Bulk roster write error:', err);
       setCloudStatus('error');
@@ -401,7 +462,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
       {/* =================================================================== */}
-      {/* TOP GLOBAL HEADER (CRIMSON THEME, MATCHING XCTF / SWIM STRUCTURE)   */}
+      {/* TOP GLOBAL HEADER                                                   */}
       {/* =================================================================== */}
       <header className="bg-red-950 text-white border-b border-red-900 sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
@@ -436,7 +497,7 @@ export default function App() {
                 className="w-full rounded-lg border border-red-800 bg-red-900/70 py-1.5 pl-8 pr-3 text-xs text-white placeholder-red-300/70 focus:border-amber-400 focus:bg-red-900 focus:outline-none"
               />
               {globalSearchResults.length > 0 && (
-                <div className="absolute right-0 z-40 mt-1 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-xl">
+                <div className="absolute right-0 z-40 mt-1 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-xl">
                   {globalSearchResults.map((a) => (
                     <button
                       key={a.id}
@@ -447,8 +508,15 @@ export default function App() {
                       }}
                       className="flex w-full items-center justify-between border-b border-slate-100 px-3 py-2 text-left text-xs last:border-none hover:bg-red-50"
                     >
-                      <span className="font-bold text-red-950">{a.name}</span>
-                      <span className="text-[11px] text-slate-500">
+                      <div>
+                        <div className="font-bold text-red-950">{a.name}</div>
+                        {a.pronunciation && (
+                          <div className="text-[10px] italic text-slate-500">
+                            ({a.pronunciation})
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-semibold text-slate-500">
                         {a.weight ? `${a.weight} lbs` : ''}
                       </span>
                     </button>
@@ -591,7 +659,8 @@ export default function App() {
                 <h3 className="text-base font-extrabold text-red-950">{inspectedAthlete.name}</h3>
                 <p className="text-xs text-slate-500">
                   {inspectedAthlete.weight ? `${inspectedAthlete.weight} lbs` : 'Unassigned'} &bull;{' '}
-                  {inspectedAthlete.classYear || 'Class N/A'}
+                  {inspectedAthlete.classYear || 'Class N/A'}{' '}
+                  {inspectedAthlete.height ? `• ${inspectedAthlete.height}` : ''}
                 </p>
               </div>
               <button
@@ -604,7 +673,13 @@ export default function App() {
             </div>
             <div className="text-xs space-y-1.5 text-slate-700">
               <div>
+                <strong>Pronunciation:</strong> {inspectedAthlete.pronunciation || '—'}
+              </div>
+              <div>
                 <strong>Hometown:</strong> {inspectedAthlete.hometown || '—'}
+              </div>
+              <div>
+                <strong>High School:</strong> {inspectedAthlete.highSchool || '—'}
               </div>
               <div>
                 <strong>Seasons:</strong> {(inspectedAthlete.seasons || []).join(', ') || '—'}
@@ -649,6 +724,7 @@ export default function App() {
             onSaveComp={persistCompetitionItem}
             onDeleteComp={deleteCompetitionItem}
             onSaveSeason={persistSeasonItem}
+            onNotify={setStatusBanner}
           />
         ) : (
           <PillarRoadmapView
@@ -700,9 +776,9 @@ function FivePillarLandingPage({
       id: 'master',
       step: 'PILLAR 1 • ACTIVE',
       title: 'Master Data & Schedule',
-      subtitle: 'Roster, Name Aliases, Dual/Tournament Schedule & Rulesets',
+      subtitle: 'Full 7-Field Roster, Aliases, Dual/Tournament Schedule & Rulesets',
       description:
-        'Manage the Gettysburg season roster, TrackWrestling/FloWrestling spelling aliases, dual starting weights, and historical rulesets.',
+        'Manage Name, Class, Weight, Height, Hometown, High School, and Pronunciation, plus tab-separated Sheets/Excel imports and event schedules.',
       icon: Database,
       status: 'Ready',
       statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
@@ -897,7 +973,7 @@ function FivePillarLandingPage({
 }
 
 // ============================================================================
-// 3. PILLAR 1: MASTER DATA SECTION (ROSTER, SCHEDULE, SEASONS)
+// 3. PILLAR 1: MASTER DATA SECTION (7-FIELD ROSTER, SCHEDULE, SEASONS)
 // ============================================================================
 function MasterDataSection({
   seasons,
@@ -913,16 +989,23 @@ function MasterDataSection({
   onDeleteWrestler,
   onSaveComp,
   onDeleteComp,
-  onSaveSeason
+  onSaveSeason,
+  onNotify
 }) {
+  // 7-field individual wrestler form state
   const [name, setName] = useState('');
-  const [weight, setWeight] = useState('125');
   const [classYear, setClassYear] = useState('Fr.');
+  const [weight, setWeight] = useState('125');
+  const [height, setHeight] = useState('');
   const [hometown, setHometown] = useState('');
+  const [highSchool, setHighSchool] = useState('');
+  const [pronunciation, setPronunciation] = useState('');
   const [aliasesInput, setAliasesInput] = useState('');
+
   const [bulkLines, setBulkLines] = useState('');
   const [rosterSearch, setRosterSearch] = useState('');
 
+  // Schedule form state
   const [compDate, setCompDate] = useState('');
   const [compName, setCompName] = useState('');
   const [eventType, setEventType] = useState('dual');
@@ -932,6 +1015,7 @@ function MasterDataSection({
   const [isConference, setIsConference] = useState(false);
   const [isPostseason, setIsPostseason] = useState(false);
 
+  // Season ruleset form state
   const [newSeasonId, setNewSeasonId] = useState('');
   const [tdPoints, setTdPoints] = useState(3);
 
@@ -942,9 +1026,21 @@ function MasterDataSection({
       (w) =>
         String(w.name || '').toLowerCase().includes(q) ||
         String(w.weight || '').includes(q) ||
-        String(w.hometown || '').toLowerCase().includes(q)
+        String(w.hometown || '').toLowerCase().includes(q) ||
+        String(w.highSchool || '').toLowerCase().includes(q)
     );
   }, [seasonRoster, rosterSearch]);
+
+  function loadWrestlerIntoForm(w) {
+    setName(w.name || '');
+    setClassYear(w.classYear || 'Fr.');
+    setWeight(w.weight || '125');
+    setHeight(w.height || '');
+    setHometown(w.hometown || '');
+    setHighSchool(w.highSchool || '');
+    setPronunciation(w.pronunciation || '');
+    setAliasesInput((w.aliases || []).join(', '));
+  }
 
   async function handleWrestlerSubmit(e) {
     e.preventDefault();
@@ -959,15 +1055,54 @@ function MasterDataSection({
     await onSaveWrestler({
       ...(existing || {}),
       name: name.trim(),
-      weight,
       classYear,
+      weight,
+      height: height.trim(),
       hometown: hometown.trim(),
+      highSchool: highSchool.trim(),
+      pronunciation: pronunciation.trim(),
       seasons: mergedSeasons,
       aliases: [...(existing?.aliases || []), ...extraAliases]
     });
     setName('');
+    setHeight('');
     setHometown('');
+    setHighSchool('');
+    setPronunciation('');
     setAliasesInput('');
+  }
+
+  function handleExportRoster(format) {
+    if (!filteredRoster.length) return;
+    const headers = [
+      'Name',
+      'Class',
+      'Weight Class',
+      'Height',
+      'Hometown',
+      'High School',
+      'Pronunciation'
+    ];
+    const sep = format === 'csv' ? ',' : '\t';
+    const encodeCell = (val) => {
+      const s = String(val ?? '');
+      if (format === 'csv') return `"${s.replace(/"/g, '""')}"`;
+      return s.replace(/[\t\r\n]+/g, ' ');
+    };
+
+    const rows = [
+      headers.map(encodeCell).join(sep),
+      ...filteredRoster.map((w) =>
+        [w.name, w.classYear, w.weight, w.height, w.hometown, w.highSchool, w.pronunciation]
+          .map(encodeCell)
+          .join(sep)
+      )
+    ].join('\n');
+
+    const ext = format === 'csv' ? 'csv' : format === 'tsv' ? 'tsv' : 'txt';
+    const mime = format === 'csv' ? 'text/csv;charset=utf-8;' : 'text/plain;charset=utf-8;';
+    downloadTextFile(`gettysburg_wrestling_roster_${selectedSeason}.${ext}`, rows, mime);
+    onNotify?.(`Exported ${filteredRoster.length} roster rows as .${ext.toUpperCase()}.`);
   }
 
   async function handleCompSubmit(e) {
@@ -1043,17 +1178,56 @@ function MasterDataSection({
         </div>
       </div>
 
-      {/* ROSTER SUB-SECTION */}
+      {/* ROSTER SUB-SECTION (ALL 7 FIELDS + TAB-SEPARATED SHEETS/EXCEL PASTE) */}
       {masterSection === 'roster' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-4 space-y-4">
+            {/* Tab-Separated Excel/Sheets Bulk Paste Card */}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                  Paste Roster from Excel / Sheets
+                </h2>
+                <span className="text-[10px] font-bold bg-amber-100 text-amber-900 px-2 py-0.5 rounded">
+                  TSV / TAB
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Copy 7 columns directly from Excel or Google Sheets (commas inside Hometown like{' '}
+                <code>Gettysburg, Pa.</code> are preserved safely):
+              </p>
+              <div className="bg-slate-900 text-amber-300 rounded-md px-2.5 py-2 text-[11px] font-mono overflow-x-auto whitespace-nowrap">
+                Name &rarr; Class &rarr; Wt &rarr; Ht &rarr; Hometown &rarr; High School &rarr; Pronunciation
+              </div>
+              <textarea
+                rows={5}
+                value={bulkLines}
+                onChange={(e) => setBulkLines(e.target.value)}
+                placeholder={
+                  'Toby Eveleth\tJr.\t133\t5-7\tGettysburg, Pa.\tGettysburg Area\tEV-uh-leth\nZach Owens\tSo.\t133\t5-8\tBaltimore, Md.\tMount Saint Joseph\tOH-enz'
+                }
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-mono whitespace-pre overflow-x-auto"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  onBulkWrestlers(bulkLines);
+                  setBulkLines('');
+                }}
+                className="w-full bg-red-900 hover:bg-red-800 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+              >
+                Import Tab-Separated Rows to {selectedSeason}
+              </button>
+            </div>
+
+            {/* Single Wrestler Add / Edit Form */}
             <form
               onSubmit={handleWrestlerSubmit}
               className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
             >
-              <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-                Add / Update Wrestler ({selectedSeason})
-              </h2>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                Add / Edit Single Wrestler ({selectedSeason})
+              </h3>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
                 <input
@@ -1061,31 +1235,17 @@ function MasterDataSection({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g., Toby Eveleth"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Weight</label>
-                  <select
-                    value={weight}
-                    onChange={(e) => setWeight(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    {WEIGHT_CLASSES.map((w) => (
-                      <option key={w} value={w}>
-                        {w} lbs
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Class</label>
                   <select
                     value={classYear}
                     onChange={(e) => setClassYear(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
                   >
                     {['Fr.', 'So.', 'Jr.', 'Sr.', 'Gr.'].map((yr) => (
                       <option key={yr} value={yr}>
@@ -1094,67 +1254,89 @@ function MasterDataSection({
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Weight</label>
+                  <select
+                    value={weight}
+                    onChange={(e) => setWeight(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+                  >
+                    {WEIGHT_CLASSES.map((w) => (
+                      <option key={w} value={w}>
+                        {w}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Height</label>
+                  <input
+                    type="text"
+                    value={height}
+                    onChange={(e) => setHeight(e.target.value)}
+                    placeholder="5-9"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Hometown</label>
+                  <input
+                    type="text"
+                    value={hometown}
+                    onChange={(e) => setHometown(e.target.value)}
+                    placeholder="Gettysburg, Pa."
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">High School</label>
+                  <input
+                    type="text"
+                    value={highSchool}
+                    onChange={(e) => setHighSchool(e.target.value)}
+                    placeholder="Gettysburg Area"
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                  />
+                </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Hometown</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Pronunciation</label>
                 <input
                   type="text"
-                  value={hometown}
-                  onChange={(e) => setHometown(e.target.value)}
-                  placeholder="e.g., Gettysburg, Pa."
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  value={pronunciation}
+                  onChange={(e) => setPronunciation(e.target.value)}
+                  placeholder="e.g., EV-uh-leth"
+                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Extra Name Aliases (comma-separated)
+                  Extra Track/Flo Aliases (comma-separated)
                 </label>
                 <input
                   type="text"
                   value={aliasesInput}
                   onChange={(e) => setAliasesInput(e.target.value)}
-                  placeholder="Optional Track/Flo spelling variants"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  placeholder="Optional spelling variants"
+                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full bg-red-900 hover:bg-red-800 text-white font-bold text-sm py-2.5 rounded-md transition cursor-pointer"
+                className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
               >
-                Save to {selectedSeason} Roster
+                Save Wrestler
               </button>
             </form>
-
-            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Bulk Roster Paste
-              </h3>
-              <p className="text-xs text-slate-500">
-                One per line: <code>Name, Weight, Class, Hometown</code>
-              </p>
-              <textarea
-                rows={4}
-                value={bulkLines}
-                onChange={(e) => setBulkLines(e.target.value)}
-                placeholder={'Toby Eveleth, 133, Jr., Gettysburg, Pa.\nZach Owens, 133, So., Baltimore, Md.'}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-mono"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  onBulkWrestlers(bulkLines);
-                  setBulkLines('');
-                }}
-                className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2 rounded-md transition cursor-pointer"
-              >
-                Bulk Import to {selectedSeason}
-              </button>
-            </div>
           </div>
 
+          {/* 7-Field Roster Table + TXT/TSV/CSV Export Bar */}
           <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
@@ -1162,66 +1344,110 @@ function MasterDataSection({
                   {selectedSeason} Roster ({filteredRoster.length})
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Career Athletes in Database: {allRoster.length}
+                  Click any row to load into editor &bull; Career DB: {allRoster.length}
                 </p>
               </div>
-              <div className="relative w-60">
-                <input
-                  type="text"
-                  value={rosterSearch}
-                  onChange={(e) => setRosterSearch(e.target.value)}
-                  placeholder="Filter name, weight, hometown..."
-                  className="w-full rounded-md border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
-                />
-                <span className="absolute left-2.5 top-2 text-slate-400">
-                  {renderLucideIcon(Search, 'h-3.5 w-3.5')}
-                </span>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-48">
+                  <input
+                    type="text"
+                    value={rosterSearch}
+                    onChange={(e) => setRosterSearch(e.target.value)}
+                    placeholder="Filter roster..."
+                    className="w-full rounded-md border border-slate-300 pl-7 pr-2.5 py-1.5 text-xs"
+                  />
+                  <span className="absolute left-2 top-2 text-slate-400">
+                    {renderLucideIcon(Search, 'h-3.5 w-3.5')}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleExportRoster('txt')}
+                  className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold px-2.5 py-1.5 rounded-md cursor-pointer"
+                  title="Export Tab-Delimited TXT"
+                >
+                  {renderLucideIcon(Download, 'h-3.5 w-3.5')}
+                  TXT
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportRoster('tsv')}
+                  className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold px-2.5 py-1.5 rounded-md cursor-pointer"
+                  title="Export TSV"
+                >
+                  {renderLucideIcon(Download, 'h-3.5 w-3.5')}
+                  TSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportRoster('csv')}
+                  className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold px-2.5 py-1.5 rounded-md cursor-pointer"
+                  title="Export CSV"
+                >
+                  {renderLucideIcon(Download, 'h-3.5 w-3.5')}
+                  CSV
+                </button>
               </div>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-sm border-collapse">
+              <table className="w-full text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                    <th className="py-2 px-2 text-center">Wt</th>
-                    <th className="py-2 px-3 text-left">Wrestler</th>
+                  <tr className="border-b border-slate-200 uppercase text-slate-500">
+                    <th className="py-2 px-2 text-left">Name</th>
                     <th className="py-2 px-2 text-center">Class</th>
-                    <th className="py-2 px-3 text-left">Hometown</th>
-                    <th className="py-2 px-3 text-left">Aliases</th>
+                    <th className="py-2 px-2 text-center">Wt</th>
+                    <th className="py-2 px-2 text-center">Ht</th>
+                    <th className="py-2 px-2.5 text-left">Hometown</th>
+                    <th className="py-2 px-2.5 text-left">High School</th>
+                    <th className="py-2 px-2.5 text-left">Pronunciation</th>
                     <th className="py-2 px-2 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredRoster.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-6 text-center text-slate-500 text-xs">
-                        No wrestlers added for {selectedSeason} yet.
+                      <td colSpan={8} className="py-6 text-center text-slate-500">
+                        No wrestlers added for {selectedSeason} yet. Paste rows from Excel/Sheets on
+                        the left to populate.
                       </td>
                     </tr>
                   ) : (
                     filteredRoster.map((w) => (
-                      <tr key={w.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-2 text-center font-bold text-red-900">
-                          {w.weight || '—'}
+                      <tr
+                        key={w.id}
+                        onClick={() => loadWrestlerIntoForm(w)}
+                        className="hover:bg-red-50/40 cursor-pointer"
+                      >
+                        <td className="py-2.5 px-2 font-bold text-slate-900 whitespace-nowrap">
+                          {w.name}
                         </td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-900">{w.name}</td>
-                        <td className="py-2.5 px-2 text-center text-xs text-slate-600">
+                        <td className="py-2.5 px-2 text-center text-slate-600">
                           {w.classYear || '—'}
                         </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-600">
-                          {w.hometown || '—'}
+                        <td className="py-2.5 px-2 text-center font-extrabold text-red-900">
+                          {w.weight || '—'}
                         </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-500">
-                          {(w.aliases || []).slice(0, 3).join(', ')}
+                        <td className="py-2.5 px-2 text-center text-slate-600 whitespace-nowrap">
+                          {w.height || '—'}
                         </td>
-                        <td className="py-2.5 px-2 text-right">
+                        <td className="py-2.5 px-2.5 text-slate-700">{w.hometown || '—'}</td>
+                        <td className="py-2.5 px-2.5 text-slate-600">{w.highSchool || '—'}</td>
+                        <td className="py-2.5 px-2.5 italic text-slate-500">
+                          {w.pronunciation || '—'}
+                        </td>
+                        <td
+                          className="py-2.5 px-2 text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <button
                             type="button"
                             onClick={() => onDeleteWrestler(w.id)}
-                            className="inline-flex items-center gap-1 text-xs text-red-700 hover:text-red-900 font-semibold px-2 py-1 rounded hover:bg-red-50 cursor-pointer"
+                            className="inline-flex items-center gap-1 text-red-700 hover:text-red-900 font-semibold px-1.5 py-1 rounded hover:bg-red-50 cursor-pointer"
                           >
                             {renderLucideIcon(Trash2, 'h-3.5 w-3.5')}
-                            Delete
                           </button>
                         </td>
                       </tr>
