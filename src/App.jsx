@@ -3917,7 +3917,7 @@ function MatchIngestionSection({
       {/* MODE 1: DUAL MEET PRINT SCORE SHEET PARSER                        */}
       {/* ================================================================= */}
       {ingestMode === 'dual' && (
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
           {dualEvents.length === 0 ? (
             <div className="text-center py-6 space-y-3 text-xs">
               <p className="text-slate-600">
@@ -3932,9 +3932,10 @@ function MatchIngestionSection({
               </button>
             </div>
           ) : (
-            <>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                <div className="md:col-span-2">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* LEFT COLUMN: INPUTS */}
+              <div className="lg:col-span-5 space-y-3.5 text-xs">
+                <div>
                   <label className="block font-bold text-slate-700 mb-1">
                     Select Scheduled Dual Meet
                   </label>
@@ -3965,115 +3966,128 @@ function MatchIngestionSection({
                     <option value="right">Bottom / Right Wrestler</option>
                   </select>
                 </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Paste TrackWrestling Dual Print Score Sheet (including * Extra Matches)
-                </label>
-                <textarea
-                  rows={8}
-                  value={dualRawText}
-                  onChange={(e) => setDualRawText(e.target.value)}
-                  placeholder="Paste full TrackWrestling Print Score Sheet table here..."
-                  className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono"
-                />
-              </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Paste TrackWrestling Dual Print Score Sheet (including * Extra Matches)
+                  </label>
+                  <textarea
+                    rows={12}
+                    value={dualRawText}
+                    onChange={(e) => setDualRawText(e.target.value)}
+                    placeholder="Paste full TrackWrestling Print Score Sheet table here..."
+                    className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono"
+                  />
+                </div>
 
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleParseDual}
-                  className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
-                >
-                  Parse Dual Score Sheet
-                </button>
-                {dualParseResult && !dualParseResult.error && (
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={savingDual}
-                    onClick={handleCommitDual}
-                    className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+                    onClick={handleParseDual}
+                    className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
                   >
-                    {savingDual
-                      ? 'Saving...'
-                      : `Save ${dualParseResult.bouts.length} Dual Bouts (${dualParseResult.teamScoreUs}-${dualParseResult.teamScoreOpp})`}
+                    Parse Dual Score Sheet
                   </button>
-                )}
+                  {dualParseResult && !dualParseResult.error && (
+                    <button
+                      type="button"
+                      disabled={savingDual}
+                      onClick={handleCommitDual}
+                      className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+                    >
+                      {savingDual
+                        ? 'Saving...'
+                        : `Save ${dualParseResult.bouts.length} Dual Bouts (${dualParseResult.teamScoreUs}-${dualParseResult.teamScoreOpp})`}
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {dualParseResult?.error && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
-                  {dualParseResult.error}
+              {/* RIGHT COLUMN: LIVE PARSED DUAL PREVIEW */}
+              <div className="lg:col-span-7 space-y-3">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                  Live Parsed Dual Preview
                 </div>
-              )}
 
-              {dualParseResult && !dualParseResult.error && (
-                <div className="space-y-3 pt-2">
-                  <div className="flex flex-wrap items-center gap-4 bg-slate-900 text-white px-4 py-2.5 rounded-lg text-xs">
-                    <span className="font-extrabold text-amber-400">
-                      Team Score: Gettysburg {dualParseResult.teamScoreUs},{' '}
-                      {dualParseResult.opponentCode} {dualParseResult.teamScoreOpp}
-                    </span>
-                    <span>
-                      Varsity: <strong>{dualParseResult.standardCount}</strong> &bull; Extra/Exh:{' '}
-                      <strong>{dualParseResult.exhibitionCount}</strong>
-                    </span>
+                {!dualParseResult ? (
+                  <div className="border border-dashed border-slate-300 rounded-xl p-10 text-center text-xs text-slate-500">
+                    Paste a TrackWrestling Dual Print Score Sheet on the left and click{' '}
+                    <strong>Parse Dual Score Sheet</strong> to preview all 10 weights, extra
+                    exhibition matches, and period-by-period scoring logs here.
                   </div>
+                ) : dualParseResult.error ? (
+                  <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
+                    {dualParseResult.error}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 text-white px-4 py-2.5 rounded-lg text-xs">
+                      <span className="font-extrabold text-amber-400">
+                        Team Score: Gettysburg {dualParseResult.teamScoreUs},{' '}
+                        {dualParseResult.opponentCode} {dualParseResult.teamScoreOpp}
+                      </span>
+                      <span>
+                        Varsity: <strong>{dualParseResult.standardCount}</strong> &bull; Extra/Exh:{' '}
+                        <strong>{dualParseResult.exhibitionCount}</strong>
+                      </span>
+                    </div>
 
-                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                    <table className="w-full text-xs border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100 text-slate-700 uppercase border-b border-slate-200">
-                          <th className="py-1.5 px-2 text-center">Wt.</th>
-                          <th className="py-1.5 px-2 text-left">Gettysburg Wrestler</th>
-                          <th className="py-1.5 px-2 text-left">Opponent</th>
-                          <th className="py-1.5 px-2 text-center">W/L</th>
-                          <th className="py-1.5 px-2 text-left">Result</th>
-                          <th className="py-1.5 px-2 text-center">Team Pts</th>
-                          <th className="py-1.5 px-2 text-center">Period Tokens</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {dualParseResult.bouts.map((b) => (
-                          <tr
-                            key={b.boutOrder}
-                            className={b.isExhibition ? 'bg-amber-50/50' : ''}
-                          >
-                            <td className="py-1.5 px-2 text-center font-extrabold text-red-900">
-                              {b.isExhibition ? `*${b.weight}` : b.weight}
-                            </td>
-                            <td className="py-1.5 px-2 font-bold">{b.wrestlerName}</td>
-                            <td className="py-1.5 px-2">{b.opponentName}</td>
-                            <td className="py-1.5 px-2 text-center font-extrabold">
-                              <span
-                                className={
-                                  b.result === 'W' ? 'text-emerald-700' : 'text-rose-700'
-                                }
-                              >
-                                {b.result}
-                              </span>
-                            </td>
-                            <td className="py-1.5 px-2 font-mono">{b.scoreDetail}</td>
-                            <td className="py-1.5 px-2 text-center">
-                              {b.isExhibition ? 'EXH' : `${b.teamPtsFor}-${b.teamPtsAgainst}`}
-                            </td>
-                            <td className="py-1.5 px-2 text-center text-slate-500">
-                              {(b.periodLog || []).reduce(
-                                (acc, p) =>
-                                  acc + (p.ourActions?.length || 0) + (p.oppActions?.length || 0),
-                                0
-                              )}{' '}
-                              events
-                            </td>
+                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-slate-100 text-slate-700 uppercase border-b border-slate-200">
+                            <th className="py-1.5 px-2 text-center">Wt.</th>
+                            <th className="py-1.5 px-2 text-left">Gettysburg Wrestler</th>
+                            <th className="py-1.5 px-2 text-left">Opponent</th>
+                            <th className="py-1.5 px-2 text-center">W/L</th>
+                            <th className="py-1.5 px-2 text-left">Result</th>
+                            <th className="py-1.5 px-2 text-center">Team Pts</th>
+                            <th className="py-1.5 px-2 text-center">Period Log</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {dualParseResult.bouts.map((b) => (
+                            <tr
+                              key={b.boutOrder}
+                              className={b.isExhibition ? 'bg-amber-50/50' : ''}
+                            >
+                              <td className="py-1.5 px-2 text-center font-extrabold text-red-900">
+                                {b.isExhibition ? `*${b.weight}` : b.weight}
+                              </td>
+                              <td className="py-1.5 px-2 font-bold">{b.wrestlerName}</td>
+                              <td className="py-1.5 px-2">{b.opponentName}</td>
+                              <td className="py-1.5 px-2 text-center font-extrabold">
+                                <span
+                                  className={
+                                    b.result === 'W' ? 'text-emerald-700' : 'text-rose-700'
+                                  }
+                                >
+                                  {b.result}
+                                </span>
+                              </td>
+                              <td className="py-1.5 px-2 font-mono">{b.scoreDetail}</td>
+                              <td className="py-1.5 px-2 text-center">
+                                {b.isExhibition ? 'EXH' : `${b.teamPtsFor}-${b.teamPtsAgainst}`}
+                              </td>
+                              <td className="py-1.5 px-2 text-center text-slate-500">
+                                {(b.periodLog || []).reduce(
+                                  (acc, p) =>
+                                    acc +
+                                    (p.ourActions?.length || 0) +
+                                    (p.oppActions?.length || 0),
+                                  0
+                                )}{' '}
+                                events
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                </div>
-              )}
-            </>
+                )}
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -4083,7 +4097,7 @@ function MatchIngestionSection({
       {/* ================================================================= */}
       {ingestMode === 'tournament' && (
         <div className="space-y-5">
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
             {tourneyEvents.length === 0 ? (
               <div className="text-center py-6 space-y-3 text-xs">
                 <p className="text-slate-600">
@@ -4098,18 +4112,17 @@ function MatchIngestionSection({
                 </button>
               </div>
             ) : (
-              <>
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <h3 className="text-sm font-extrabold text-red-950">
-                    Step 1: Import FloWrestling Tournament CSV
-                  </h3>
-                  <span className="text-xs text-slate-500">
-                    {savedTourneyBouts.length} saved bouts for this event
-                  </span>
-                </div>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* LEFT COLUMN: FLO CSV UPLOAD & PASTE */}
+                <div className="lg:col-span-5 space-y-3.5 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <h3 className="text-sm font-extrabold text-red-950">
+                      Step 1: FloWrestling Tournament CSV
+                    </h3>
+                    <span className="text-slate-500">{savedTourneyBouts.length} saved bouts</span>
+                  </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-                  <div className="md:col-span-2">
+                  <div>
                     <label className="block font-bold text-slate-700 mb-1">
                       Select Tournament
                     </label>
@@ -4125,249 +4138,303 @@ function MatchIngestionSection({
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Team Filter</label>
-                    <input
-                      type="text"
-                      value={targetSchool}
-                      onChange={(e) => setTargetSchool(e.target.value)}
-                      className="w-full border border-slate-300 rounded-md px-3 py-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Upload CSV File</label>
-                    <input
-                      type="file"
-                      accept=".csv,.tsv,.txt"
-                      onChange={handleCsvFileUpload}
-                      className="w-full text-xs border border-slate-300 rounded-md p-1.5"
-                    />
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Team Filter</label>
+                      <input
+                        type="text"
+                        value={targetSchool}
+                        onChange={(e) => setTargetSchool(e.target.value)}
+                        className="w-full border border-slate-300 rounded-md px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Upload CSV File</label>
+                      <input
+                        type="file"
+                        accept=".csv,.tsv,.txt"
+                        onChange={handleCsvFileUpload}
+                        className="w-full text-[11px] border border-slate-300 rounded-md p-1"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Team Finish (Opt.)
+                      </label>
+                      <input
+                        type="text"
+                        value={tourneyFinish}
+                        onChange={(e) => setTourneyFinish(e.target.value)}
+                        placeholder="4th of 16"
+                        className="w-full border border-slate-300 rounded-md px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Team Points (Opt.)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={tourneyPts}
+                        onChange={(e) => setTourneyPts(e.target.value)}
+                        placeholder="98.5"
+                        className="w-full border border-slate-300 rounded-md px-2.5 py-1.5"
+                      />
+                    </div>
+                  </div>
+
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">
-                      Team Finish (Optional, e.g. 4th of 16)
+                      Or Paste Raw CSV / Tab-Separated Rows
                     </label>
-                    <input
-                      type="text"
-                      value={tourneyFinish}
-                      onChange={(e) => setTourneyFinish(e.target.value)}
-                      placeholder="4th of 16"
-                      className="w-full border border-slate-300 rounded-md px-3 py-1.5"
+                    <textarea
+                      rows={8}
+                      value={floRawText}
+                      onChange={(e) => setFloRawText(e.target.value)}
+                      placeholder="Paste FloWrestling CSV export rows here..."
+                      className="w-full rounded-lg border border-slate-300 p-2.5 text-xs font-mono"
                     />
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      Team Points (Optional)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={tourneyPts}
-                      onChange={(e) => setTourneyPts(e.target.value)}
-                      placeholder="98.5"
-                      className="w-full border border-slate-300 rounded-md px-3 py-1.5"
-                    />
-                  </div>
-                </div>
 
-                <textarea
-                  rows={5}
-                  value={floRawText}
-                  onChange={(e) => setFloRawText(e.target.value)}
-                  placeholder="Or paste raw FloWrestling CSV / tab-separated rows here..."
-                  className="w-full rounded-lg border border-slate-300 p-2.5 text-xs font-mono"
-                />
-
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleParseFloCsv(floRawText)}
-                    className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
-                  >
-                    Parse FloWrestling CSV
-                  </button>
-                  {floParseResult && !floParseResult.error && (
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={savingFlo}
-                      onClick={handleCommitFloCsv}
-                      className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+                      onClick={() => handleParseFloCsv(floRawText)}
+                      className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
                     >
-                      {savingFlo
-                        ? 'Saving...'
-                        : `Save ${floParseResult.bouts.length} Tournament Bouts`}
+                      Parse FloWrestling CSV
                     </button>
-                  )}
+                    {floParseResult && !floParseResult.error && (
+                      <button
+                        type="button"
+                        disabled={savingFlo}
+                        onClick={handleCommitFloCsv}
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+                      >
+                        {savingFlo
+                          ? 'Saving...'
+                          : `Save ${floParseResult.bouts.length} Tournament Bouts`}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {floParseResult?.error && (
-                  <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
-                    {floParseResult.error}
+                {/* RIGHT COLUMN: LIVE TOURNAMENT PREVIEW */}
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                    Live Tournament Bracket &amp; Wrestler Preview
                   </div>
-                )}
 
-                {floParseResult && !floParseResult.error && (
-                  <div className="space-y-3 pt-2">
-                    <div className="text-xs text-slate-600">
-                      Found <strong>{floParseResult.bouts.length}</strong> Gettysburg bouts across{' '}
-                      <strong>{floParseResult.wrestlerBoxes.length}</strong> entries.
+                  {!floParseResult ? (
+                    <div className="border border-dashed border-slate-300 rounded-xl p-10 text-center text-xs text-slate-500">
+                      Upload or paste a FloWrestling tournament CSV on the left to preview
+                      weight-by-weight bouts, `FALL &#123;time&#125;` formatting, and Gold/Silver/Bronze/Sky
+                      place-finish badges here.
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-80 overflow-y-auto">
-                      {floParseResult.wrestlerBoxes.map((box) => (
-                        <div
-                          key={`${box.weight}_${box.athleteId}`}
-                          className="border border-slate-200 rounded-lg p-3 text-xs space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-extrabold text-slate-900">
-                              {box.weight} — {box.wrestlerName} ({box.wins}-{box.losses})
-                            </span>
-                            {box.placeFinish && (
-                              <span
-                                className={`font-extrabold px-2 py-0.5 rounded text-[10px] ${getPlaceBadgeClass(
-                                  box.placeFinish
-                                )}`}
-                              >
-                                {box.placeFinish} Place
+                  ) : floParseResult.error ? (
+                    <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
+                      {floParseResult.error}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="bg-slate-900 text-white px-4 py-2.5 rounded-lg text-xs flex items-center justify-between">
+                        <span>
+                          Parsed <strong className="text-amber-400">{floParseResult.bouts.length}</strong>{' '}
+                          Gettysburg bouts across{' '}
+                          <strong>{floParseResult.wrestlerBoxes.length}</strong> entries
+                        </span>
+                        <span className="text-slate-300">
+                          {floParseResult.totalCsvRows} total CSV rows
+                        </span>
+                      </div>
+
+                      <div className="space-y-2.5 max-h-[34rem] overflow-y-auto pr-1">
+                        {floParseResult.wrestlerBoxes.map((box) => (
+                          <div
+                            key={`${box.weight}_${box.athleteId}`}
+                            className="border border-slate-200 rounded-lg p-3 text-xs space-y-1.5 bg-slate-50/40"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-extrabold text-slate-900">
+                                {box.weight} — {box.wrestlerName} ({box.wins}-{box.losses})
                               </span>
-                            )}
-                          </div>
-                          {box.bouts.map((b) => (
-                            <div
-                              key={b.csvRowIndex}
-                              className="flex justify-between text-[11px] text-slate-600 border-t border-slate-100 pt-1"
-                            >
-                              <span>
-                                {b.round}: <strong>{b.result}</strong> vs. {b.opponentName}
-                              </span>
-                              <span className="font-mono font-bold text-slate-800">
-                                {b.scoreDetail}
-                              </span>
+                              {box.placeFinish && (
+                                <span
+                                  className={`font-extrabold px-2 py-0.5 rounded text-[10px] ${getPlaceBadgeClass(
+                                    box.placeFinish
+                                  )}`}
+                                >
+                                  {box.placeFinish} Place
+                                </span>
+                              )}
                             </div>
-                          ))}
-                        </div>
-                      ))}
+                            {box.bouts.map((b) => (
+                              <div
+                                key={b.csvRowIndex}
+                                className="flex justify-between text-[11px] text-slate-600 border-t border-slate-200/70 pt-1"
+                              >
+                                <span>
+                                  {b.round}:{' '}
+                                  <strong
+                                    className={
+                                      b.result === 'W'
+                                        ? 'text-emerald-700'
+                                        : b.result === 'L'
+                                        ? 'text-rose-700'
+                                        : 'text-slate-500'
+                                    }
+                                  >
+                                    {b.result}
+                                  </strong>{' '}
+                                  vs. {b.opponentName}
+                                </span>
+                                <span className="font-mono font-bold text-slate-800">
+                                  {b.scoreDetail}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
-              </>
+                  )}
+                </div>
+              </div>
             )}
           </div>
 
           {/* Step 2: Enrich Saved Tournament Bouts with TrackWrestling Score Sheet */}
           {activeTourney && savedTourneyBouts.length > 0 && (
-            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
-              <h3 className="text-sm font-extrabold text-red-950">
-                Step 2: Enrich with TrackWrestling Tournament Print Score Sheet (TD / R / E / NF)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Paste the TrackWrestling Tournament Print Score Sheet below to attach takedown,
-                reversal, escape, and nearfall counts onto the {savedTourneyBouts.length} saved
-                bouts for <strong>{activeTourney.name}</strong>.
-              </p>
-              <textarea
-                rows={5}
-                value={trackTourneyText}
-                onChange={(e) => setTrackTourneyText(e.target.value)}
-                placeholder="Paste TrackWrestling Tournament Print Score Sheet here..."
-                className="w-full rounded-lg border border-slate-300 p-2.5 text-xs font-mono"
-              />
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleParseTrackTournament}
-                  className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
-                >
-                  Match Print Score Sheet to Bouts
-                </button>
-                {trackEnrichPreview && !trackEnrichPreview.error && (
-                  <button
-                    type="button"
-                    disabled={savingEnrich}
-                    onClick={handleCommitTrackEnrich}
-                    className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
-                  >
-                    {savingEnrich
-                      ? 'Merging...'
-                      : `Merge TD/R/E/NF onto ${trackEnrichPreview.matchedCount} Matched Bouts`}
-                  </button>
-                )}
-              </div>
-
-              {trackEnrichPreview?.error && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
-                  {trackEnrichPreview.error}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-5 space-y-3 text-xs">
+                  <h3 className="text-sm font-extrabold text-red-950">
+                    Step 2: TrackWrestling Score Sheet Enrichment
+                  </h3>
+                  <p className="text-slate-500">
+                    Paste the TrackWrestling Tournament Print Score Sheet to merge TD, R, E, and NF
+                    onto the {savedTourneyBouts.length} saved bouts for{' '}
+                    <strong>{activeTourney.name}</strong>.
+                  </p>
+                  <textarea
+                    rows={7}
+                    value={trackTourneyText}
+                    onChange={(e) => setTrackTourneyText(e.target.value)}
+                    placeholder="Paste TrackWrestling Tournament Print Score Sheet here..."
+                    className="w-full rounded-lg border border-slate-300 p-2.5 text-xs font-mono"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleParseTrackTournament}
+                      className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+                    >
+                      Match Print Score Sheet
+                    </button>
+                    {trackEnrichPreview && !trackEnrichPreview.error && (
+                      <button
+                        type="button"
+                        disabled={savingEnrich}
+                        onClick={handleCommitTrackEnrich}
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+                      >
+                        {savingEnrich
+                          ? 'Merging...'
+                          : `Merge TD/R/E/NF onto ${trackEnrichPreview.matchedCount} Bouts`}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              )}
 
-              {trackEnrichPreview && !trackEnrichPreview.error && (
-                <div className="space-y-3 text-xs">
-                  <div className="p-2.5 rounded-lg bg-slate-100 text-slate-800 font-semibold">
-                    Found {trackEnrichPreview.gettysburgEntries.length} Gettysburg bouts in print
-                    sheet: <strong>{trackEnrichPreview.matchedCount} matched</strong>,{' '}
-                    <strong>{trackEnrichPreview.unmatchedCount} unmatched</strong>.
+                <div className="lg:col-span-7 space-y-3 text-xs">
+                  <div className="font-extrabold uppercase tracking-wider text-slate-500">
+                    Enrichment Match &amp; Reconciliation Preview
                   </div>
 
-                  {trackEnrichPreview.unmatchedCount > 0 && (
-                    <div className="border border-amber-200 rounded-lg p-3 bg-amber-50/50 space-y-2">
-                      <div className="font-bold text-amber-950">
-                        Manual Linker for Unmatched Bouts:
+                  {!trackEnrichPreview ? (
+                    <div className="border border-dashed border-slate-300 rounded-xl p-8 text-center text-slate-500">
+                      Paste the TrackWrestling Tournament Print Score Sheet on the left and click{' '}
+                      <strong>Match Print Score Sheet</strong> to verify matched bouts and
+                      reconcile any edge cases here.
+                    </div>
+                  ) : trackEnrichPreview.error ? (
+                    <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 font-semibold text-rose-800">
+                      {trackEnrichPreview.error}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="p-3 rounded-lg bg-slate-100 text-slate-800 font-semibold">
+                        Found {trackEnrichPreview.gettysburgEntries.length} Gettysburg bouts in print
+                        sheet: <strong>{trackEnrichPreview.matchedCount} matched</strong>,{' '}
+                        <strong>{trackEnrichPreview.unmatchedCount} unmatched</strong>.
                       </div>
-                      {trackEnrichPreview.gettysburgEntries
-                        .filter((e) => !e.matchedBout)
-                        .map((entry) => {
-                          const weightCandidates = savedTourneyBouts.filter(
-                            (b) => String(b.weight) === String(entry.weight)
-                          );
-                          return (
-                            <div
-                              key={entry.entryIndex}
-                              className="flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded border border-amber-200"
-                            >
-                              <span>
-                                <strong>{entry.weight}</strong> {entry.wrestlerName} vs.{' '}
-                                {entry.opponentName} ({entry.scoreDetail})
-                              </span>
-                              <select
-                                value={entry.matchedBout?.id || ''}
-                                onChange={(e) => {
-                                  const chosen =
-                                    savedTourneyBouts.find((b) => b.id === e.target.value) || null;
-                                  setTrackEnrichPreview((prev) => {
-                                    const updatedList = prev.gettysburgEntries.map((item) =>
-                                      item.entryIndex === entry.entryIndex
-                                        ? { ...item, matchedBout: chosen }
-                                        : item
-                                    );
-                                    return {
-                                      ...prev,
-                                      gettysburgEntries: updatedList,
-                                      matchedCount: updatedList.filter((m) => m.matchedBout).length,
-                                      unmatchedCount: updatedList.filter((m) => !m.matchedBout)
-                                        .length
-                                    };
-                                  });
-                                }}
-                                className="border border-slate-300 rounded px-2 py-1 text-[11px]"
-                              >
-                                <option value="">Skip / Unassigned</option>
-                                {weightCandidates.map((cand) => (
-                                  <option key={cand.id} value={cand.id}>
-                                    {cand.wrestlerName} vs. {cand.opponentName} ({cand.round} •{' '}
-                                    {cand.scoreDetail})
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          );
-                        })}
+
+                      {trackEnrichPreview.unmatchedCount > 0 && (
+                        <div className="border border-amber-200 rounded-lg p-3 bg-amber-50/50 space-y-2 max-h-72 overflow-y-auto">
+                          <div className="font-bold text-amber-950">
+                            Manual Linker for Unmatched Bouts:
+                          </div>
+                          {trackEnrichPreview.gettysburgEntries
+                            .filter((e) => !e.matchedBout)
+                            .map((entry) => {
+                              const weightCandidates = savedTourneyBouts.filter(
+                                (b) => String(b.weight) === String(entry.weight)
+                              );
+                              return (
+                                <div
+                                  key={entry.entryIndex}
+                                  className="flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded border border-amber-200"
+                                >
+                                  <span>
+                                    <strong>{entry.weight}</strong> {entry.wrestlerName} vs.{' '}
+                                    {entry.opponentName} ({entry.scoreDetail})
+                                  </span>
+                                  <select
+                                    value={entry.matchedBout?.id || ''}
+                                    onChange={(e) => {
+                                      const chosen =
+                                        savedTourneyBouts.find((b) => b.id === e.target.value) ||
+                                        null;
+                                      setTrackEnrichPreview((prev) => {
+                                        const updatedList = prev.gettysburgEntries.map((item) =>
+                                          item.entryIndex === entry.entryIndex
+                                            ? { ...item, matchedBout: chosen }
+                                            : item
+                                        );
+                                        return {
+                                          ...prev,
+                                          gettysburgEntries: updatedList,
+                                          matchedCount: updatedList.filter((m) => m.matchedBout)
+                                            .length,
+                                          unmatchedCount: updatedList.filter((m) => !m.matchedBout)
+                                            .length
+                                        };
+                                      });
+                                    }}
+                                    className="border border-slate-300 rounded px-2 py-1 text-[11px]"
+                                  >
+                                    <option value="">Skip / Unassigned</option>
+                                    {weightCandidates.map((cand) => (
+                                      <option key={cand.id} value={cand.id}>
+                                        {cand.wrestlerName} vs. {cand.opponentName} ({cand.round} •{' '}
+                                        {cand.scoreDetail})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
+              </div>
             </div>
           )}
         </div>
