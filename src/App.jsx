@@ -70,6 +70,7 @@ const db = getFirestore(app);
 
 const ROSTER_COLLECTION = 'master_roster';
 const COMP_COLLECTION = 'master_competitions';
+const EVENTS_COLLECTION = 'master_events';
 const SEASONS_COLLECTION = 'master_seasons';
 
 const WEIGHT_CLASSES = ['125', '133', '141', '149', '157', '165', '174', '184', '197', '285'];
@@ -79,7 +80,8 @@ const DEFAULT_SEASON = '2026-27';
 const LS_KEYS = {
   seasons: 'mwrest_seasons_v1',
   roster: 'mwrest_roster_v1',
-  comps: 'mwrest_comps_v1'
+  comps: 'mwrest_comps_v1',
+  events: 'mwrest_events_v1'
 };
 
 const DEFAULT_SEASONS = [
@@ -134,6 +136,59 @@ function generateAliases(fullName) {
     set.add(`${last}, ${first}`);
   }
   return Array.from(set);
+}
+
+function stripEventPrefixAndYear(rawEventName) {
+  return String(rawEventName || '')
+    .trim()
+    .replace(/^(vs\.?|at|@)\s+/i, '')
+    .replace(/\b(19|20)\d{2}(-\d{2})?\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function generateEventAliases(rawName) {
+  const clean = String(rawName || '').trim().replace(/\s+/g, ' ');
+  const stripped = stripEventPrefixAndYear(clean);
+  const set = new Set([clean, clean.toLowerCase()]);
+  if (stripped) {
+    set.add(stripped);
+    set.add(stripped.toLowerCase());
+    set.add(`vs. ${stripped}`.toLowerCase());
+    set.add(`at ${stripped}`.toLowerCase());
+  }
+  return Array.from(set).filter(Boolean);
+}
+
+/**
+ * Resolves a scheduled event/dual name against canonical Event Series / Opponents (master_events).
+ */
+function resolveCanonicalEventSeries(rawName, allEventSeries) {
+  const norm = normalizePersonKey(stripEventPrefixAndYear(rawName));
+  if (!norm) return { matchType: 'new', series: null, candidates: [] };
+
+  for (const series of allEventSeries) {
+    const pool = [
+      series.canonicalName,
+      stripEventPrefixAndYear(series.canonicalName),
+      ...(series.aliases || [])
+    ].map((x) => normalizePersonKey(stripEventPrefixAndYear(x)));
+    if (pool.includes(norm)) {
+      return { matchType: 'exact', series, candidates: [series] };
+    }
+  }
+
+  const candidates = allEventSeries.filter((series) => {
+    const sNorm = normalizePersonKey(stripEventPrefixAndYear(series.canonicalName));
+    if (!sNorm) return false;
+    return levenshtein(norm, sNorm) <= 3 || sNorm.includes(norm) || norm.includes(sNorm);
+  });
+
+  if (candidates.length > 0) {
+    return { matchType: 'fuzzy', series: candidates[0], candidates };
+  }
+
+  return { matchType: 'new', series: null, candidates: [] };
 }
 
 function advanceClassYear(yr) {
@@ -241,6 +296,7 @@ export default function App() {
   const [seasons, setSeasons] = useState(() => readLocalJson(LS_KEYS.seasons, DEFAULT_SEASONS));
   const [roster, setRoster] = useState(() => readLocalJson(LS_KEYS.roster, []));
   const [competitions, setCompetitions] = useState(() => readLocalJson(LS_KEYS.comps, []));
+  const [eventSeries, setEventSeries] = useState(() => readLocalJson(LS_KEYS.events, []));
 
   // Navigation: 'home' | 'master' | 'ingest' | 'boxscores' | 'stats' | 'records'
   const [activePillar, setActivePillar] = useState('home');
@@ -256,10 +312,11 @@ export default function App() {
     try {
       await signInAnonymously(auth).catch(() => {});
 
-      const [seasonSnap, rosterSnap, compSnap] = await Promise.all([
+      const [seasonSnap, rosterSnap, compSnap, eventSeriesSnap] = await Promise.all([
         getDocs(collection(db, SEASONS_COLLECTION)),
         getDocs(collection(db, ROSTER_COLLECTION)),
-        getDocs(collection(db, COMP_COLLECTION))
+        getDocs(collection(db, COMP_COLLECTION)),
+        getDocs(collection(db, EVENTS_COLLECTION))
       ]);
 
       let loadedSeasons = seasonSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -278,18 +335,23 @@ export default function App() {
       const loadedComps = compSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+      const loadedSeries = eventSeriesSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => String(a.canonicalName || '').localeCompare(String(b.canonicalName || '')));
 
       setSeasons(loadedSeasons);
       setRoster(loadedRoster);
       setCompetitions(loadedComps);
+      setEventSeries(loadedSeries);
       setCloudStatus('synced');
       setCloudSourceDetail(
-        `Connected to mwrest-records (${loadedRoster.length} career athletes, ${loadedComps.length} events)`
+        `Connected to mwrest-records (${loadedRoster.length} career athletes, ${loadedComps.length} scheduled events, ${loadedSeries.length} canonical series)`
       );
 
       localStorage.setItem(LS_KEYS.seasons, JSON.stringify(loadedSeasons));
       localStorage.setItem(LS_KEYS.roster, JSON.stringify(loadedRoster));
       localStorage.setItem(LS_KEYS.comps, JSON.stringify(loadedComps));
+      localStorage.setItem(LS_KEYS.events, JSON.stringify(loadedSeries));
     } catch (err) {
       console.error('[mwrest] Firebase sync error:', err);
       setCloudStatus('error');
@@ -553,10 +615,55 @@ export default function App() {
 
   async function persistCompetitionItem(comp) {
     const id = comp.id || slugifyId('comp', `${comp.seasonId}_${comp.date}_${comp.name}`);
+    const seasonId = comp.seasonId || selectedSeason;
+
+    // Resolve or create the cross-season Canonical Event Series / Opponent (master_events)
+    let canonicalEventId = comp.canonicalEventId || '';
+    let canonicalEventName = comp.canonicalEventName || '';
+
+    if (!canonicalEventId) {
+      const resolved = resolveCanonicalEventSeries(comp.name, eventSeries);
+      if (resolved.matchType === 'exact') {
+        canonicalEventId = resolved.series.id;
+        canonicalEventName = resolved.series.canonicalName;
+      } else {
+        const cleanCanonical = stripEventPrefixAndYear(comp.name) || comp.name.trim();
+        canonicalEventId = slugifyId('series', cleanCanonical);
+        canonicalEventName = cleanCanonical;
+      }
+    }
+
+    const existingSeries = eventSeries.find((s) => s.id === canonicalEventId) || {};
+    const updatedSeries = {
+      ...existingSeries,
+      id: canonicalEventId,
+      canonicalName: existingSeries.canonicalName || canonicalEventName || stripEventPrefixAndYear(comp.name),
+      eventType: comp.eventType || existingSeries.eventType || 'dual',
+      isConference: Boolean(comp.isConference || existingSeries.isConference),
+      isPostseason: Boolean(comp.isPostseason || existingSeries.isPostseason),
+      seasons: Array.from(new Set([...(existingSeries.seasons || []), seasonId])),
+      aliases: Array.from(
+        new Set([
+          ...(existingSeries.aliases || []),
+          ...generateEventAliases(comp.name),
+          ...generateEventAliases(canonicalEventName)
+        ])
+      )
+    };
+
+    const nextSeriesList = [
+      ...eventSeries.filter((s) => s.id !== canonicalEventId),
+      updatedSeries
+    ].sort((a, b) => String(a.canonicalName || '').localeCompare(String(b.canonicalName || '')));
+    setEventSeries(nextSeriesList);
+    localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeriesList));
+
     const payload = {
       ...comp,
       id,
-      seasonId: comp.seasonId || selectedSeason
+      seasonId,
+      canonicalEventId,
+      canonicalEventName: updatedSeries.canonicalName
     };
     const next = [...competitions.filter((c) => c.id !== id), payload].sort((a, b) =>
       (a.date || '').localeCompare(b.date || '')
@@ -564,13 +671,77 @@ export default function App() {
     setCompetitions(next);
     localStorage.setItem(LS_KEYS.comps, JSON.stringify(next));
     try {
-      await setDoc(doc(db, COMP_COLLECTION, id), payload, { merge: true });
+      const batch = writeBatch(db);
+      batch.set(doc(db, EVENTS_COLLECTION, canonicalEventId), updatedSeries, { merge: true });
+      batch.set(doc(db, COMP_COLLECTION, id), payload, { merge: true });
+      await batch.commit();
       setCloudStatus('synced');
-      setStatusBanner(`Saved event "${payload.name}" to ${COMP_COLLECTION}.`);
+      setStatusBanner(
+        `Saved "${payload.name}" linked to canonical series "${updatedSeries.canonicalName}".`
+      );
     } catch (err) {
       console.error('[mwrest] Competition write error:', err);
       setCloudStatus('error');
       setStatusBanner(`Error saving event: ${err?.message}`);
+    }
+  }
+
+  async function handleMergeEventSeries(primarySeriesId, duplicateSeriesId) {
+    if (!primarySeriesId || !duplicateSeriesId || primarySeriesId === duplicateSeriesId) return;
+    const primary = eventSeries.find((s) => s.id === primarySeriesId);
+    const dup = eventSeries.find((s) => s.id === duplicateSeriesId);
+    if (!primary || !dup) return;
+
+    const mergedSeries = {
+      ...primary,
+      isConference: Boolean(primary.isConference || dup.isConference),
+      isPostseason: Boolean(primary.isPostseason || dup.isPostseason),
+      seasons: Array.from(new Set([...(primary.seasons || []), ...(dup.seasons || [])])),
+      aliases: Array.from(
+        new Set([
+          ...(primary.aliases || []),
+          ...(dup.aliases || []),
+          ...generateEventAliases(dup.canonicalName)
+        ])
+      )
+    };
+
+    const nextSeriesList = [
+      ...eventSeries.filter((s) => s.id !== primarySeriesId && s.id !== duplicateSeriesId),
+      mergedSeries
+    ].sort((a, b) => String(a.canonicalName || '').localeCompare(String(b.canonicalName || '')));
+    setEventSeries(nextSeriesList);
+    localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeriesList));
+
+    // Re-point any scheduled competitions using the duplicate canonicalEventId
+    const affectedComps = competitions.filter((c) => c.canonicalEventId === duplicateSeriesId);
+    const nextComps = competitions.map((c) =>
+      c.canonicalEventId === duplicateSeriesId
+        ? { ...c, canonicalEventId: primarySeriesId, canonicalEventName: mergedSeries.canonicalName }
+        : c
+    );
+    setCompetitions(nextComps);
+    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, EVENTS_COLLECTION, primarySeriesId), mergedSeries, { merge: true });
+      batch.delete(doc(db, EVENTS_COLLECTION, duplicateSeriesId));
+      affectedComps.forEach((c) => {
+        batch.set(
+          doc(db, COMP_COLLECTION, c.id),
+          { canonicalEventId: primarySeriesId, canonicalEventName: mergedSeries.canonicalName },
+          { merge: true }
+        );
+      });
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(
+        `Merged "${dup.canonicalName}" into "${mergedSeries.canonicalName}" (${affectedComps.length} event(s) updated).`
+      );
+    } catch (err) {
+      console.error('[mwrest] Merge event series error:', err);
+      setCloudStatus('error');
     }
   }
 
@@ -883,6 +1054,8 @@ export default function App() {
             seasonRoster={seasonRoster}
             allRoster={roster}
             seasonComps={seasonComps}
+            allComps={competitions}
+            eventSeries={eventSeries}
             masterSection={masterSection}
             setMasterSection={setMasterSection}
             onSaveWrestler={persistRosterItem}
@@ -891,6 +1064,7 @@ export default function App() {
             onRemoveFromSeason={removeWrestlerFromSeason}
             onInspectAthlete={setInspectedAthlete}
             onSaveComp={persistCompetitionItem}
+            onMergeEventSeries={handleMergeEventSeries}
             onDeleteComp={deleteCompetitionItem}
             onSaveSeason={persistSeasonItem}
             onNotify={setStatusBanner}
@@ -1152,6 +1326,8 @@ function MasterDataSection({
   seasonRoster,
   allRoster,
   seasonComps,
+  allComps,
+  eventSeries,
   masterSection,
   setMasterSection,
   onSaveWrestler,
@@ -1160,6 +1336,7 @@ function MasterDataSection({
   onRemoveFromSeason,
   onInspectAthlete,
   onSaveComp,
+  onMergeEventSeries,
   onDeleteComp,
   onSaveSeason,
   onNotify
@@ -1193,12 +1370,18 @@ function MasterDataSection({
   // Schedule form state
   const [compDate, setCompDate] = useState('');
   const [compName, setCompName] = useState('');
+  const [selectedSeriesId, setSelectedSeriesId] = useState('__AUTO__');
   const [eventType, setEventType] = useState('dual');
   const [locationType, setLocationType] = useState('home');
   const [venue, setVenue] = useState('');
   const [startingWeight, setStartingWeight] = useState('125');
   const [isConference, setIsConference] = useState(false);
   const [isPostseason, setIsPostseason] = useState(false);
+
+  // Merge Event Series modal state
+  const [showMergeSeriesModal, setShowMergeSeriesModal] = useState(false);
+  const [mergePrimarySeriesId, setMergePrimarySeriesId] = useState('');
+  const [mergeDupSeriesId, setMergeDupSeriesId] = useState('');
 
   // Season ruleset form state
   const [newSeasonId, setNewSeasonId] = useState('');
@@ -1222,6 +1405,13 @@ function MasterDataSection({
     const res = resolveAthleteIdentity(name, allRoster);
     return res.matchType !== 'new' ? res : null;
   }, [name, editingId, allRoster]);
+
+  // Live canonical event series preview while typing an event/opponent name
+  const liveEventSeriesMatch = useMemo(() => {
+    if (selectedSeriesId !== '__AUTO__' || !compName.trim()) return null;
+    const res = resolveCanonicalEventSeries(compName, eventSeries);
+    return res.matchType !== 'new' ? res : null;
+  }, [compName, selectedSeriesId, eventSeries]);
 
   function loadWrestlerIntoForm(w) {
     setEditingId(w.id);
@@ -1450,10 +1640,19 @@ function MasterDataSection({
   async function handleCompSubmit(e) {
     e.preventDefault();
     if (!compName.trim()) return;
+    const chosenSeries =
+      selectedSeriesId !== '__AUTO__'
+        ? eventSeries.find((s) => s.id === selectedSeriesId)
+        : liveEventSeriesMatch?.matchType === 'exact'
+        ? liveEventSeriesMatch.series
+        : null;
+
     await onSaveComp({
       seasonId: selectedSeason,
       date: compDate,
       name: compName.trim(),
+      canonicalEventId: chosenSeries?.id || '',
+      canonicalEventName: chosenSeries?.canonicalName || '',
       eventType,
       locationType,
       venue: venue.trim(),
@@ -1463,6 +1662,7 @@ function MasterDataSection({
     });
     setCompName('');
     setVenue('');
+    setSelectedSeriesId('__AUTO__');
   }
 
   async function handleSeasonSubmit(e) {
@@ -2128,187 +2328,406 @@ function MasterDataSection({
 
       {/* SCHEDULE SUB-SECTION */}
       {masterSection === 'schedule' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <form
-            onSubmit={handleCompSubmit}
-            className="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
-          >
-            <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-              Add Event ({selectedSeason})
-            </h2>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Event / Opponent Name *
-              </label>
-              <input
-                type="text"
-                value={compName}
-                onChange={(e) => setCompName(e.target.value)}
-                placeholder="e.g., vs. Johns Hopkins or Tonee Ellis Invite"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <form
+              onSubmit={handleCompSubmit}
+              className="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
+            >
+              <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                Add Event ({selectedSeason})
+              </h2>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Date</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Event / Opponent Name *
+                </label>
                 <input
-                  type="date"
-                  value={compDate}
-                  onChange={(e) => setCompDate(e.target.value)}
+                  type="text"
+                  value={compName}
+                  onChange={(e) => setCompName(e.target.value)}
+                  placeholder="e.g., vs. Johns Hopkins or Centennial Championships"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+                {liveEventSeriesMatch && (
+                  <div className="mt-1.5 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1.5 text-[11px] text-emerald-950 flex items-center justify-between gap-2">
+                    <span>
+                      Links to series: <strong>{liveEventSeriesMatch.series.canonicalName}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSeriesId(liveEventSeriesMatch.series.id)}
+                      className="font-extrabold underline text-emerald-800 shrink-0 cursor-pointer"
+                    >
+                      Lock Link
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Canonical Event Series / Opponent
+                </label>
+                <select
+                  value={selectedSeriesId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedSeriesId(val);
+                    const found = eventSeries.find((s) => s.id === val);
+                    if (found) {
+                      setEventType(found.eventType || 'dual');
+                      setIsConference(Boolean(found.isConference));
+                      setIsPostseason(Boolean(found.isPostseason));
+                    }
+                  }}
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold bg-slate-50"
+                >
+                  <option value="__AUTO__">Auto-Match or Create Canonical Series</option>
+                  {eventSeries.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.canonicalName} ({s.eventType === 'dual' ? 'Dual Opp' : 'Tourney Series'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Date</label>
+                  <input
+                    type="date"
+                    value={compDate}
+                    onChange={(e) => setCompDate(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Type</label>
+                  <select
+                    value={eventType}
+                    onChange={(e) => setEventType(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  >
+                    <option value="dual">Dual Meet</option>
+                    <option value="tournament">Tournament</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Site</label>
+                  <select
+                    value={locationType}
+                    onChange={(e) => setLocationType(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  >
+                    <option value="home">Home</option>
+                    <option value="away">Away</option>
+                    <option value="neutral">Neutral</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Dual Starting Wt
+                  </label>
+                  <select
+                    value={startingWeight}
+                    onChange={(e) => setStartingWeight(e.target.value)}
+                    disabled={eventType !== 'dual'}
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+                  >
+                    {WEIGHT_CLASSES.map((w) => (
+                      <option key={w} value={w}>
+                        {w} lbs
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Venue</label>
+                <input
+                  type="text"
+                  value={venue}
+                  onChange={(e) => setVenue(e.target.value)}
+                  placeholder="e.g., Bream Gym / Gettysburg, Pa."
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Type</label>
-                <select
-                  value={eventType}
-                  onChange={(e) => setEventType(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                >
-                  <option value="dual">Dual Meet</option>
-                  <option value="tournament">Tournament</option>
-                </select>
+
+              <div className="flex items-center gap-5 pt-1 text-xs font-semibold text-slate-700">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isConference}
+                    onChange={(e) => setIsConference(e.target.checked)}
+                  />
+                  Centennial Conf.
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isPostseason}
+                    onChange={(e) => setIsPostseason(e.target.checked)}
+                  />
+                  Postseason
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full bg-red-900 hover:bg-red-800 text-white font-bold text-sm py-2.5 rounded-md transition cursor-pointer"
+              >
+                Add Event to {selectedSeason}
+              </button>
+            </form>
+
+            <div className="lg:col-span-8 space-y-5">
+              {/* Season Schedule Table */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+                <h2 className="text-sm font-bold uppercase tracking-wider text-red-900 mb-4">
+                  {selectedSeason} Schedule ({seasonComps.length} Events)
+                </h2>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                        <th className="py-2 px-2 text-left">Date</th>
+                        <th className="py-2 px-3 text-left">Scheduled Event &amp; Canonical Series</th>
+                        <th className="py-2 px-2 text-center">Type</th>
+                        <th className="py-2 px-2 text-center">Site</th>
+                        <th className="py-2 px-2 text-center">Start</th>
+                        <th className="py-2 px-2 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {seasonComps.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-6 text-center text-slate-500 text-xs">
+                            No scheduled events for {selectedSeason} yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        seasonComps.map((c) => (
+                          <tr key={c.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-2 text-xs text-slate-600 whitespace-nowrap">
+                              {c.date || 'TBD'}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold text-slate-900">
+                                {c.name}
+                                {c.isConference && (
+                                  <span className="ml-2 text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
+                                    CC
+                                  </span>
+                                )}
+                                {c.isPostseason && (
+                                  <span className="ml-1.5 text-[10px] font-bold bg-red-100 text-red-900 px-1.5 py-0.5 rounded">
+                                    POST
+                                  </span>
+                                )}
+                              </div>
+                              {c.canonicalEventName && (
+                                <div className="text-[11px] text-slate-500">
+                                  Series: <strong className="text-red-900">{c.canonicalEventName}</strong>
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 text-center text-xs text-slate-600">
+                              {c.eventType === 'dual' ? 'Dual' : 'Tourney'}
+                            </td>
+                            <td className="py-2.5 px-2 text-center text-xs uppercase text-slate-600">
+                              {c.locationType}
+                            </td>
+                            <td className="py-2.5 px-2 text-center text-xs font-semibold text-slate-700">
+                              {c.eventType === 'dual' ? c.startingWeight : '—'}
+                            </td>
+                            <td className="py-2.5 px-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() => onDeleteComp(c.id)}
+                                className="inline-flex items-center gap-1 text-xs text-red-700 hover:text-red-900 font-semibold px-2 py-1 rounded hover:bg-red-50 cursor-pointer"
+                              >
+                                {renderLucideIcon(Trash2, 'h-3.5 w-3.5')}
+                                Delete
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Canonical Event Series / Opponents Registry */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                      Canonical Event Series &amp; Opponents ({eventSeries.length})
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Unifies recurring championships (Centennial, NCAA Regionals) &amp; dual opponents across seasons
+                    </p>
+                  </div>
+                  {eventSeries.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMergePrimarySeriesId(eventSeries[0]?.id || '');
+                        setMergeDupSeriesId(eventSeries[1]?.id || '');
+                        setShowMergeSeriesModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold px-2.5 py-1.5 rounded-md cursor-pointer"
+                    >
+                      {renderLucideIcon(GitMerge, 'h-3.5 w-3.5')}
+                      Merge Event Series
+                    </button>
+                  )}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 uppercase text-slate-500">
+                        <th className="py-2 px-2 text-left">Canonical Series / Opponent</th>
+                        <th className="py-2 px-2 text-center">Type</th>
+                        <th className="py-2 px-2 text-center">Appearances</th>
+                        <th className="py-2 px-2 text-left">Seasons</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {eventSeries.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="py-4 text-center text-slate-500">
+                            Canonical event series are automatically created and linked as you add events.
+                          </td>
+                        </tr>
+                      ) : (
+                        eventSeries.map((s) => {
+                          const count = allComps.filter((c) => c.canonicalEventId === s.id).length;
+                          return (
+                            <tr key={s.id} className="hover:bg-slate-50">
+                              <td className="py-2 px-2 font-bold text-slate-900">
+                                {s.canonicalName}
+                                {s.isConference && (
+                                  <span className="ml-1.5 text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
+                                    CC
+                                  </span>
+                                )}
+                                {s.isPostseason && (
+                                  <span className="ml-1 text-[10px] font-bold bg-red-100 text-red-900 px-1.5 py-0.5 rounded">
+                                    POST
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 text-center text-slate-600">
+                                {s.eventType === 'dual' ? 'Dual Opp' : 'Tournament'}
+                              </td>
+                              <td className="py-2 px-2 text-center font-bold text-red-900">
+                                {count}
+                              </td>
+                              <td className="py-2 px-2 text-slate-600">
+                                {(s.seasons || []).join(', ') || '—'}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
 
-            <div className="grid grid-cols-2 gap-3">
+      {/* MERGE CANONICAL EVENT SERIES MODAL */}
+      {showMergeSeriesModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-extrabold text-red-950">
+                Merge Canonical Event Series
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowMergeSeriesModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                {renderLucideIcon(X, 'h-4 w-4')}
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Combines historical seasons, aliases, and scheduled events into the{' '}
+              <strong>Surviving Canonical Series</strong> so multi-year tournament and rivalry records stay together.
+            </p>
+
+            <div className="space-y-3 text-xs">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Site</label>
-                <select
-                  value={locationType}
-                  onChange={(e) => setLocationType(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                >
-                  <option value="home">Home</option>
-                  <option value="away">Away</option>
-                  <option value="neutral">Neutral</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Dual Starting Wt
+                <label className="block font-bold text-slate-700 mb-1">
+                  Surviving Canonical Series
                 </label>
                 <select
-                  value={startingWeight}
-                  onChange={(e) => setStartingWeight(e.target.value)}
-                  disabled={eventType !== 'dual'}
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+                  value={mergePrimarySeriesId}
+                  onChange={(e) => setMergePrimarySeriesId(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-semibold"
                 >
-                  {WEIGHT_CLASSES.map((w) => (
-                    <option key={w} value={w}>
-                      {w} lbs
+                  {eventSeries.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.canonicalName} ({(s.seasons || []).join(', ')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Duplicate Series to Merge &amp; Remove
+                </label>
+                <select
+                  value={mergeDupSeriesId}
+                  onChange={(e) => setMergeDupSeriesId(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-semibold"
+                >
+                  {eventSeries.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.canonicalName} ({(s.seasons || []).join(', ')})
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Venue</label>
-              <input
-                type="text"
-                value={venue}
-                onChange={(e) => setVenue(e.target.value)}
-                placeholder="e.g., Bream Gym / Gettysburg, Pa."
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div className="flex items-center gap-5 pt-1 text-xs font-semibold text-slate-700">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isConference}
-                  onChange={(e) => setIsConference(e.target.checked)}
-                />
-                Centennial Conf.
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isPostseason}
-                  onChange={(e) => setIsPostseason(e.target.checked)}
-                />
-                Postseason
-              </label>
-            </div>
-
-            <button
-              type="submit"
-              className="w-full bg-red-900 hover:bg-red-800 text-white font-bold text-sm py-2.5 rounded-md transition cursor-pointer"
-            >
-              Add Event to {selectedSeason}
-            </button>
-          </form>
-
-          <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-red-900 mb-4">
-              {selectedSeason} Schedule ({seasonComps.length} Events)
-            </h2>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                    <th className="py-2 px-2 text-left">Date</th>
-                    <th className="py-2 px-3 text-left">Event</th>
-                    <th className="py-2 px-2 text-center">Type</th>
-                    <th className="py-2 px-2 text-center">Site</th>
-                    <th className="py-2 px-2 text-center">Start</th>
-                    <th className="py-2 px-2 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {seasonComps.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-6 text-center text-slate-500 text-xs">
-                        No scheduled events for {selectedSeason} yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    seasonComps.map((c) => (
-                      <tr key={c.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-2 text-xs text-slate-600 whitespace-nowrap">
-                          {c.date || 'TBD'}
-                        </td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-900">
-                          {c.name}
-                          {c.isConference && (
-                            <span className="ml-2 text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
-                              CC
-                            </span>
-                          )}
-                          {c.isPostseason && (
-                            <span className="ml-1.5 text-[10px] font-bold bg-red-100 text-red-900 px-1.5 py-0.5 rounded">
-                              POST
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-2 text-center text-xs text-slate-600">
-                          {c.eventType === 'dual' ? 'Dual' : 'Tourney'}
-                        </td>
-                        <td className="py-2.5 px-2 text-center text-xs uppercase text-slate-600">
-                          {c.locationType}
-                        </td>
-                        <td className="py-2.5 px-2 text-center text-xs font-semibold text-slate-700">
-                          {c.eventType === 'dual' ? c.startingWeight : '—'}
-                        </td>
-                        <td className="py-2.5 px-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() => onDeleteComp(c.id)}
-                            className="inline-flex items-center gap-1 text-xs text-red-700 hover:text-red-900 font-semibold px-2 py-1 rounded hover:bg-red-50 cursor-pointer"
-                          >
-                            {renderLucideIcon(Trash2, 'h-3.5 w-3.5')}
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowMergeSeriesModal(false)}
+                className="px-3.5 py-2 rounded-md text-xs font-bold bg-slate-100 text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !mergePrimarySeriesId ||
+                  !mergeDupSeriesId ||
+                  mergePrimarySeriesId === mergeDupSeriesId
+                }
+                onClick={async () => {
+                  await onMergeEventSeries(mergePrimarySeriesId, mergeDupSeriesId);
+                  setShowMergeSeriesModal(false);
+                }}
+                className="px-4 py-2 rounded-md text-xs font-bold bg-red-900 hover:bg-red-800 disabled:opacity-40 text-white cursor-pointer"
+              >
+                Merge Event Series
+              </button>
             </div>
           </div>
         </div>
