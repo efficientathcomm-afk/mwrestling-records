@@ -2621,6 +2621,24 @@ function formatVerbFromMethod(method) {
   return 'dec.';
 }
 
+function getInlinePlaceBadgeHtml(placeStr) {
+  if (!placeStr) return '';
+  const p = String(placeStr).toLowerCase();
+  let style =
+    'display:inline-block;background:#e0f2fe;color:#0c4a6e;border:1px solid #7dd3fc;border-radius:4px;padding:1px 7px;font-size:11px;font-weight:800;margin-left:8px;';
+  if (p.startsWith('1st')) {
+    style =
+      'display:inline-block;background:#fbbf24;color:#451a03;border:1px solid #d97706;border-radius:4px;padding:1px 7px;font-size:11px;font-weight:800;margin-left:8px;';
+  } else if (p.startsWith('2nd')) {
+    style =
+      'display:inline-block;background:#e2e8f0;color:#0f172a;border:1px solid #94a3b8;border-radius:4px;padding:1px 7px;font-size:11px;font-weight:800;margin-left:8px;';
+  } else if (p.startsWith('3rd')) {
+    style =
+      'display:inline-block;background:#fed7aa;color:#431407;border:1px solid #fb923c;border-radius:4px;padding:1px 7px;font-size:11px;font-weight:800;margin-left:8px;';
+  }
+  return `<span style="${style}">${escapeHtmlStr(placeStr)} Place</span>`;
+}
+
 function buildTournamentBoxScoreOutputs(comp, eventBouts) {
   const boxMap = new Map();
   for (const b of eventBouts) {
@@ -2654,6 +2672,18 @@ function buildTournamentBoxScoreOutputs(comp, eventBouts) {
         Number(a.weight) - Number(b.weight) || a.wrestlerName.localeCompare(b.wrestlerName)
     );
 
+  // Group wrestler boxes by weight class for weight-header tables
+  const weightGroupsMap = new Map();
+  for (const box of wrestlerBoxes) {
+    if (!weightGroupsMap.has(box.weight)) {
+      weightGroupsMap.set(box.weight, []);
+    }
+    weightGroupsMap.get(box.weight).push(box);
+  }
+  const weightGroups = Array.from(weightGroupsMap.entries()).sort(
+    (a, b) => Number(a[0]) - Number(b[0])
+  );
+
   const headerMeta = [
     comp.date,
     comp.venue,
@@ -2684,27 +2714,73 @@ function buildTournamentBoxScoreOutputs(comp, eventBouts) {
     })
   ];
 
+  // Enhanced Sidearm Sports inline-styled tables (T&F summary card aesthetic)
   const html = [
-    `<div class="gc-wrestling-tournament-box">`,
-    `  <h3>${escapeHtmlStr(comp.name)} &mdash; Gettysburg Results</h3>`,
-    headerMeta ? `  <p><strong>${escapeHtmlStr(headerMeta)}</strong></p>` : '',
-    ...wrestlerBoxes.flatMap((box) => [
-      `  <h4>${escapeHtmlStr(box.weight)} lbs &mdash; ${escapeHtmlStr(
-        box.wrestlerName
-      )} (${box.wins}-${box.losses}${
-        box.placeFinish ? `, ${escapeHtmlStr(box.placeFinish)} Place` : ''
-      })</h4>`,
-      `  <ul>`,
-      ...box.bouts.map((b) => {
-        const opp = b.opponentSchool ? `${b.opponentName} (${b.opponentSchool})` : b.opponentName;
-        if (b.result === 'BYE' || b.method === 'BYE') {
-          return `    <li><strong>${escapeHtmlStr(b.round || 'Round')}:</strong> Bye</li>`;
-        }
-        return `    <li><strong>${escapeHtmlStr(b.round || 'Round')}:</strong> ${
-          b.result === 'W' ? 'W' : 'L'
-        } vs. ${escapeHtmlStr(opp)}, ${escapeHtmlStr(b.scoreDetail)}</li>`;
-      }),
-      `  </ul>`
+    `<div style="font-family:Arial,sans-serif;">`,
+    `  <h3 style="margin:0 0 4px 0;font-size:17px;font-weight:800;color:#002F6C;">${escapeHtmlStr(
+      comp.name
+    )} &mdash; Gettysburg Results</h3>`,
+    headerMeta
+      ? `  <p style="margin:0 0 12px 0;font-size:12px;font-weight:700;color:#475569;">${escapeHtmlStr(
+          headerMeta
+        )}</p>`
+      : '',
+    ...weightGroups.flatMap(([weight, boxes]) => [
+      `  <table style="width:100%;border-collapse:collapse;margin-bottom:14px;font-family:Arial,sans-serif;font-size:13px;border:1px solid #cbd5e1;">`,
+      `    <thead>`,
+      `      <tr style="background:#002F6C;color:#ffffff;">`,
+      `        <th colspan="4" style="padding:9px 12px;text-align:left;font-size:14px;font-weight:800;letter-spacing:0.02em;">${escapeHtmlStr(
+        weight
+      )} lbs</th>`,
+      `      </tr>`,
+      `      <tr style="background:#1e293b;color:#f8fafc;font-size:11px;text-transform:uppercase;">`,
+      `        <th style="padding:6px 10px;text-align:left;width:155px;">Round</th>`,
+      `        <th style="padding:6px 10px;text-align:left;">Opponent</th>`,
+      `        <th style="padding:6px 10px;text-align:center;width:54px;">W/L</th>`,
+      `        <th style="padding:6px 10px;text-align:left;width:150px;">Result</th>`,
+      `      </tr>`,
+      `    </thead>`,
+      `    <tbody>`,
+      ...boxes.flatMap((box) => [
+        `      <tr style="background:#e2e8f0;border-top:2px solid #94a3b8;border-bottom:1px solid #cbd5e1;">`,
+        `        <td colspan="4" style="padding:7px 10px;font-size:13px;font-weight:800;color:#0f172a;">${escapeHtmlStr(
+          box.wrestlerName
+        )} <span style="font-weight:700;color:#334155;">(${box.wins}-${
+          box.losses
+        })</span>${getInlinePlaceBadgeHtml(box.placeFinish)}</td>`,
+        `      </tr>`,
+        ...box.bouts.map((b, idx) => {
+          const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+          const isBye = b.result === 'BYE' || b.method === 'BYE';
+          const wlColor =
+            b.result === 'W' ? '#047857' : b.result === 'L' ? '#be123c' : '#64748b';
+          const oppHtml = isBye
+            ? '<span style="color:#64748b;font-style:italic;">Bye</span>'
+            : `<strong>${escapeHtmlStr(b.opponentName)}</strong>${
+                b.opponentSchool
+                  ? ` <span style="color:#64748b;font-size:12px;">(${escapeHtmlStr(
+                      b.opponentSchool
+                    )})</span>`
+                  : ''
+              }`;
+          return [
+            `      <tr style="background:${rowBg};border-bottom:1px solid #e2e8f0;">`,
+            `        <td style="padding:6px 10px;color:#334155;font-weight:600;white-space:nowrap;">${escapeHtmlStr(
+              b.round || '—'
+            )}</td>`,
+            `        <td style="padding:6px 10px;color:#0f172a;">${oppHtml}</td>`,
+            `        <td style="padding:6px 10px;text-align:center;font-weight:800;color:${wlColor};white-space:nowrap;">${escapeHtmlStr(
+              isBye ? '—' : b.result
+            )}</td>`,
+            `        <td style="padding:6px 10px;font-family:monospace;font-weight:700;color:#002F6C;white-space:nowrap;">${escapeHtmlStr(
+              b.scoreDetail
+            )}</td>`,
+            `      </tr>`
+          ].join('\n');
+        })
+      ]),
+      `    </tbody>`,
+      `  </table>`
     ]),
     `</div>`
   ]
