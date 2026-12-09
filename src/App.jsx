@@ -35,7 +35,8 @@ import {
   Download,
   GitMerge,
   UserPlus,
-  Check
+  Check,
+  FileSpreadsheet
 } from 'lucide-react';
 
 // Safe Lucide icon renderer (prevents React 18 UMD/ESM object-as-child errors)
@@ -72,6 +73,7 @@ const ROSTER_COLLECTION = 'master_roster';
 const COMP_COLLECTION = 'master_competitions';
 const EVENTS_COLLECTION = 'master_events';
 const SEASONS_COLLECTION = 'master_seasons';
+const BOUTS_COLLECTION = 'master_bouts';
 
 const WEIGHT_CLASSES = ['125', '133', '141', '149', '157', '165', '174', '184', '197', '285'];
 const CLASS_PROGRESSION = {
@@ -87,7 +89,8 @@ const LS_KEYS = {
   seasons: 'mwrest_seasons_v1',
   roster: 'mwrest_roster_v1',
   comps: 'mwrest_comps_v1',
-  events: 'mwrest_events_v1'
+  events: 'mwrest_events_v1',
+  bouts: 'mwrest_bouts_v1'
 };
 
 const DEFAULT_SEASONS = [
@@ -209,11 +212,6 @@ function resolveAthleteIdentity(rawName, allRoster) {
   return { matchType: 'new', athlete: null, candidates: [] };
 }
 
-/**
- * Normalizes event / opponent names across seasons so annual tournaments
- * (e.g., "2026 Centennial Conference Championships") and recurring dual
- * opponents ("vs. Johns Hopkins", "at Johns Hopkins") map to one canonical series.
- */
 function stripEventPrefixAndYear(rawName) {
   return String(rawName || '')
     .trim()
@@ -286,7 +284,6 @@ function normalizeScheduleDate(rawDate, seasonId) {
   if (!clean) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
 
-  // Handle M/D/YYYY or M/D/YY
   const fullSlash = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
   if (fullSlash) {
     const mm = fullSlash[1].padStart(2, '0');
@@ -295,7 +292,6 @@ function normalizeScheduleDate(rawDate, seasonId) {
     return `${yr}-${mm}-${dd}`;
   }
 
-  // Handle M/D or M-D (infer year from seasonId e.g. "2026-27": Aug-Dec -> 2026, Jan-Jul -> 2027)
   const shortMd = clean.match(/^(\d{1,2})[\/\-](\d{1,2})$/);
   if (shortMd) {
     const monthNum = Number(shortMd[1]);
@@ -306,7 +302,6 @@ function normalizeScheduleDate(rawDate, seasonId) {
     return `${yr}-${mm}-${dd}`;
   }
 
-  // Fallback native Date parse (e.g., "Nov 7, 2026")
   const parsed = new Date(clean);
   if (!Number.isNaN(parsed.getTime())) {
     const yr = parsed.getFullYear();
@@ -349,6 +344,352 @@ function parseBooleanFlag(rawVal) {
   return ['y', 'yes', 'true', '1', 'cc', 'conf', 'conference', 'post', 'postseason', 'x'].includes(v);
 }
 
+// ============================================================================
+// FLOWRESTLING TOURNAMENT CSV PARSER (MessiahPetrofesInvitational.csv FORMAT)
+// ============================================================================
+function parseCsvRows(csvText) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < csvText.length; i++) {
+    const ch = csvText[i];
+    const next = csvText[i + 1];
+
+    if (ch === '"') {
+      if (inQuotes && next === '"') {
+        cell += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      row.push(cell.trim());
+      cell = '';
+    } else if ((ch === '\n' || (ch === '\r' && next === '\n')) && !inQuotes) {
+      if (ch === '\r') i++;
+      row.push(cell.trim());
+      if (row.some((v) => v.length > 0)) rows.push(row);
+      row = [];
+      cell = '';
+    } else if (ch !== '\r') {
+      cell += ch;
+    }
+  }
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell.trim());
+    if (row.some((v) => v.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+function parseFloCompetitorCell(rawCell) {
+  const clean = String(rawCell || '').trim();
+  if (!clean || /^bye$/i.test(clean)) {
+    return { name: 'Bye', school: '', isBye: true };
+  }
+  // Matches trailing "(School)" e.g. "Kyle Von Schmidt (Gettysburg)"
+  const match = clean.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (match) {
+    return {
+      name: match[1].trim(),
+      school: match[2].trim(),
+      isBye: false
+    };
+  }
+  return { name: clean, school: '', isBye: false };
+}
+
+function parseFloResultCell(rawResult, w1, w2) {
+  const clean = String(rawResult || '').trim();
+  if (!clean || /^bye$/i.test(clean)) {
+    return {
+      winnerName: w1.isBye ? w2.name : w1.name,
+      method: 'BYE',
+      scoreDetail: 'BYE',
+      winnerScore: 0,
+      loserScore: 0,
+      durationSec: null,
+      isBye: true,
+      isNoContest: false
+    };
+  }
+
+  if (/^nc$/i.test(clean)) {
+    return {
+      winnerName: '',
+      method: 'NC',
+      scoreDetail: 'NC',
+      winnerScore: 0,
+      loserScore: 0,
+      durationSec: null,
+      isBye: false,
+      isNoContest: true
+    };
+  }
+
+  // Format: "<Winner Name> <METHOD> [Score] [Time] [OT]"
+  // Examples:
+  // "Kyle Von Schmidt DEC 4-2"
+  // "Noah Rice TF 18-0 3:58"
+  // "Owen Gable F 2:24"
+  // "Nolan Carroll DEC 8-6 SV"
+  // "Cooper Pontelandolfo M FOR"
+  // "Caleb Seyfert DEF"
+  // "Nolan Carroll FOR"
+  // "Bryce Manion DQ"
+  const methodRegex = /^(.*?)\s+(DEC|MD|TF|F|FALL|M\s*FOR|MFFL|FOR|DEF|DQ)\b(.*)$/i;
+  const m = clean.match(methodRegex);
+
+  let winnerName = '';
+  let method = 'DEC';
+  let tail = '';
+
+  if (m) {
+    winnerName = m[1].trim();
+    const rawMethod = m[2].toUpperCase().replace(/\s+/g, '');
+    if (rawMethod === 'FALL') method = 'F';
+    else if (rawMethod === 'MFOR' || rawMethod === 'MFFL') method = 'M-FOR';
+    else method = rawMethod;
+    tail = (m[3] || '').trim();
+  } else {
+    // Fallback: match against w1 or w2 prefix
+    if (w1.name && clean.toLowerCase().startsWith(w1.name.toLowerCase())) {
+      winnerName = w1.name;
+      tail = clean.slice(w1.name.length).trim();
+    } else if (w2.name && clean.toLowerCase().startsWith(w2.name.toLowerCase())) {
+      winnerName = w2.name;
+      tail = clean.slice(w2.name.length).trim();
+    }
+  }
+
+  const scoreMatch = tail.match(/(\d+)\s*-\s*(\d+)/);
+  const winnerScore = scoreMatch ? Number(scoreMatch[1]) : null;
+  const loserScore = scoreMatch ? Number(scoreMatch[2]) : null;
+
+  const timeMatch = tail.match(/(\d+):(\d{2})/);
+  const durationSec = timeMatch ? Number(timeMatch[1]) * 60 + Number(timeMatch[2]) : null;
+
+  const scoreDetail = tail ? `${method} ${tail}` : method;
+
+  return {
+    winnerName,
+    method,
+    scoreDetail,
+    winnerScore,
+    loserScore,
+    durationSec,
+    isBye: false,
+    isNoContest: false
+  };
+}
+
+function getTournamentRoundOrder(roundName) {
+  const r = String(roundName || '').toLowerCase();
+  if (r.includes('pigtail') || r.includes('prelim')) return 5;
+  if (r.includes('champ') && r.includes('round 1')) return 10;
+  if (r.includes('cons') && r.includes('round 1')) return 15;
+  if (r.includes('champ') && r.includes('round 2')) return 20;
+  if (r.includes('cons') && r.includes('round 2')) return 25;
+  if (r.includes('champ') && r.includes('round 3')) return 30;
+  if (r.includes('cons') && r.includes('round 3')) return 35;
+  if (r.includes('quarter')) return 40;
+  if (r.includes('cons') && r.includes('round 4')) return 45;
+  if (r.includes('cons') && r.includes('round 5')) return 50;
+  if (r.includes('cons') && r.includes('quarter')) return 55;
+  if (r.includes('semi') && !r.includes('cons')) return 60;
+  if (r.includes('cons') && r.includes('semi')) return 65;
+  if (r.includes('7th')) return 70;
+  if (r.includes('5th')) return 75;
+  if (r.includes('3rd')) return 80;
+  if (r.includes('final') || r.includes('1st')) return 90;
+  return 50;
+}
+
+function inferPlacementFromRound(roundName, isWin) {
+  const r = String(roundName || '').toLowerCase();
+  if (r.includes('1st') || (r.includes('final') && !r.includes('quarter') && !r.includes('semi'))) {
+    return isWin ? '1st' : '2nd';
+  }
+  if (r.includes('3rd')) return isWin ? '3rd' : '4th';
+  if (r.includes('5th')) return isWin ? '5th' : '6th';
+  if (r.includes('7th')) return isWin ? '7th' : '8th';
+  return '';
+}
+
+function parseFloWrestlingTournamentCsv(csvText, options = {}) {
+  const { targetSchool = 'Gettysburg', allRoster = [] } = options;
+  const rows = parseCsvRows(csvText);
+  if (rows.length < 2) {
+    return { schools: [], bouts: [], wrestlerBoxes: [], totalCsvRows: 0 };
+  }
+
+  const header = rows[0].map((h) => h.toLowerCase());
+  const colIdx = {
+    weight: header.findIndex((h) => h.includes('weight')),
+    round: header.findIndex((h) => h.includes('round')),
+    bout: header.findIndex((h) => h.includes('bout')),
+    w1: header.findIndex((h) => h.includes('wrestler 1') || h === 'wrestler1'),
+    w2: header.findIndex((h) => h.includes('wrestler 2') || h === 'wrestler2'),
+    result: header.findIndex((h) => h.includes('result'))
+  };
+
+  if (colIdx.weight === -1 || colIdx.w1 === -1 || colIdx.w2 === -1 || colIdx.result === -1) {
+    throw new Error(
+      'CSV headers must include Weight Class, Round, Wrestler 1, Wrestler 2, and Result.'
+    );
+  }
+
+  const schoolSet = new Set();
+  const rawRecords = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const weight = normalizeWeightValue(r[colIdx.weight]);
+    const round = colIdx.round >= 0 ? r[colIdx.round] || '' : '';
+    const boutNum = colIdx.bout >= 0 ? r[colIdx.bout] || '' : '';
+    const w1 = parseFloCompetitorCell(r[colIdx.w1]);
+    const w2 = parseFloCompetitorCell(r[colIdx.w2]);
+    const res = parseFloResultCell(r[colIdx.result], w1, w2);
+
+    if (w1.school) schoolSet.add(w1.school);
+    if (w2.school) schoolSet.add(w2.school);
+
+    rawRecords.push({ weight, round, boutNum, w1, w2, res });
+  }
+
+  const normTarget = String(targetSchool || '').trim().toLowerCase();
+  const emittedBouts = [];
+
+  for (const rec of rawRecords) {
+    const sides = [
+      { me: rec.w1, opp: rec.w2 },
+      { me: rec.w2, opp: rec.w1 }
+    ];
+
+    for (const side of sides) {
+      if (side.me.isBye) continue;
+      if (normTarget && side.me.school.toLowerCase() !== normTarget) continue;
+
+      const identity = resolveAthleteIdentity(side.me.name, allRoster);
+      const canonicalWrestlerName = identity.athlete?.name || side.me.name;
+      const athleteId =
+        identity.matchType === 'exact'
+          ? identity.athlete.id
+          : identity.matchType === 'fuzzy'
+          ? identity.candidates[0].id
+          : slugifyId('wrestler', side.me.name);
+
+      let resultCode = 'L';
+      let ptsFor = 0;
+      let ptsAgainst = 0;
+
+      if (side.opp.isBye || rec.res.isBye) {
+        resultCode = 'BYE';
+      } else if (rec.res.isNoContest) {
+        resultCode = 'NC';
+      } else {
+        const winnerNorm = normalizePersonKey(rec.res.winnerName);
+        const meNorm = normalizePersonKey(side.me.name);
+        const isWin =
+          winnerNorm === meNorm ||
+          (winnerNorm && meNorm && (winnerNorm.includes(meNorm) || meNorm.includes(winnerNorm)));
+        resultCode = isWin ? 'W' : 'L';
+        if (rec.res.winnerScore !== null && rec.res.loserScore !== null) {
+          ptsFor = isWin ? rec.res.winnerScore : rec.res.loserScore;
+          ptsAgainst = isWin ? rec.res.loserScore : rec.res.winnerScore;
+        }
+      }
+
+      const placement =
+        resultCode === 'W' || resultCode === 'L'
+          ? inferPlacementFromRound(rec.round, resultCode === 'W')
+          : '';
+
+      emittedBouts.push({
+        weight: rec.weight,
+        round: rec.round,
+        roundOrder: getTournamentRoundOrder(rec.round),
+        boutNumber: rec.boutNum,
+        athleteId,
+        wrestlerName: canonicalWrestlerName,
+        rawWrestlerName: side.me.name,
+        identityStatus: identity.matchType,
+        opponentName: side.opp.isBye ? 'Bye' : side.opp.name,
+        opponentSchool: side.opp.school || '',
+        result: resultCode,
+        method: rec.res.method,
+        scoreDetail: rec.res.scoreDetail,
+        ptsFor,
+        ptsAgainst,
+        durationSec: rec.res.durationSec,
+        placement,
+        // Granular TrackWrestling scoring fields (populated in Stage B)
+        td: 0,
+        rv: 0,
+        esc: 0,
+        nf: 0,
+        hasScoreSheetStats: false
+      });
+    }
+  }
+
+  // Group into per-wrestler round-by-round tournament boxes
+  const byWrestler = new Map();
+  for (const b of emittedBouts) {
+    const key = `${b.weight}__${b.athleteId}`;
+    if (!byWrestler.has(key)) {
+      byWrestler.set(key, {
+        weight: b.weight,
+        athleteId: b.athleteId,
+        wrestlerName: b.wrestlerName,
+        identityStatus: b.identityStatus,
+        wins: 0,
+        losses: 0,
+        falls: 0,
+        tf: 0,
+        md: 0,
+        placeFinish: '',
+        bouts: []
+      });
+    }
+    const box = byWrestler.get(key);
+    box.bouts.push(b);
+    if (b.result === 'W') {
+      box.wins++;
+      if (b.method === 'F') box.falls++;
+      if (b.method === 'TF') box.tf++;
+      if (b.method === 'MD') box.md++;
+    } else if (b.result === 'L') {
+      box.losses++;
+    }
+    if (b.placement) box.placeFinish = b.placement;
+  }
+
+  const wrestlerBoxes = Array.from(byWrestler.values())
+    .map((box) => ({
+      ...box,
+      bouts: box.bouts.sort((a, b) => a.roundOrder - b.roundOrder || Number(a.boutNumber || 0) - Number(b.boutNumber || 0))
+    }))
+    .sort((a, b) => Number(a.weight) - Number(b.weight) || a.wrestlerName.localeCompare(b.wrestlerName));
+
+  return {
+    schools: Array.from(schoolSet).sort((a, b) => a.localeCompare(b)),
+    bouts: emittedBouts,
+    wrestlerBoxes,
+    totalCsvRows: rows.length - 1
+  };
+}
+
+function formatDuration(sec) {
+  if (sec === null || sec === undefined || Number.isNaN(sec)) return '';
+  const m = Math.floor(sec / 60);
+  const s = String(Math.round(sec % 60)).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
 function readLocalJson(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -383,6 +724,7 @@ export default function App() {
   const [roster, setRoster] = useState(() => readLocalJson(LS_KEYS.roster, []));
   const [competitions, setCompetitions] = useState(() => readLocalJson(LS_KEYS.comps, []));
   const [eventSeries, setEventSeries] = useState(() => readLocalJson(LS_KEYS.events, []));
+  const [bouts, setBouts] = useState(() => readLocalJson(LS_KEYS.bouts, []));
 
   // Navigation: 'home' | 'master' | 'ingest' | 'boxscores' | 'stats' | 'records'
   const [activePillar, setActivePillar] = useState('home');
@@ -398,11 +740,12 @@ export default function App() {
     try {
       await signInAnonymously(auth).catch(() => {});
 
-      const [seasonSnap, rosterSnap, compSnap, eventsSnap] = await Promise.all([
+      const [seasonSnap, rosterSnap, compSnap, eventsSnap, boutsSnap] = await Promise.all([
         getDocs(collection(db, SEASONS_COLLECTION)),
         getDocs(collection(db, ROSTER_COLLECTION)),
         getDocs(collection(db, COMP_COLLECTION)),
-        getDocs(collection(db, EVENTS_COLLECTION))
+        getDocs(collection(db, EVENTS_COLLECTION)),
+        getDocs(collection(db, BOUTS_COLLECTION))
       ]);
 
       let loadedSeasons = seasonSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -424,20 +767,23 @@ export default function App() {
       const loadedSeries = eventsSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => String(a.canonicalName || '').localeCompare(String(b.canonicalName || '')));
+      const loadedBouts = boutsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
       setSeasons(loadedSeasons);
       setRoster(loadedRoster);
       setCompetitions(loadedComps);
       setEventSeries(loadedSeries);
+      setBouts(loadedBouts);
       setCloudStatus('synced');
       setCloudSourceDetail(
-        `Connected to mwrest-records (${loadedRoster.length} athletes, ${loadedComps.length} events, ${loadedSeries.length} series)`
+        `Connected to mwrest-records (${loadedRoster.length} athletes, ${loadedComps.length} events, ${loadedBouts.length} bouts)`
       );
 
       localStorage.setItem(LS_KEYS.seasons, JSON.stringify(loadedSeasons));
       localStorage.setItem(LS_KEYS.roster, JSON.stringify(loadedRoster));
       localStorage.setItem(LS_KEYS.comps, JSON.stringify(loadedComps));
       localStorage.setItem(LS_KEYS.events, JSON.stringify(loadedSeries));
+      localStorage.setItem(LS_KEYS.bouts, JSON.stringify(loadedBouts));
     } catch (err) {
       console.error('[mwrest] Firebase sync error:', err);
       setCloudStatus('error');
@@ -949,6 +1295,108 @@ export default function App() {
     }
   }
 
+  /**
+   * Commits parsed tournament bouts (from FloWrestling CSV) to master_bouts
+   * and updates the linked competition's ingestion status & bout count.
+   */
+  async function saveFloTournamentBouts({
+    competition,
+    parsedBouts,
+    tournamentFinish,
+    tournamentTeamPts
+  }) {
+    if (!competition || !parsedBouts.length) return;
+
+    const batch = writeBatch(db);
+    const boutMap = new Map(bouts.map((b) => [b.id, b]));
+
+    // Remove existing Flo CSV bouts for this competition so re-importing is idempotent
+    for (const existing of bouts) {
+      if (existing.competitionId === competition.id && existing.source === 'flo_csv') {
+        boutMap.delete(existing.id);
+        batch.delete(doc(db, BOUTS_COLLECTION, existing.id));
+      }
+    }
+
+    parsedBouts.forEach((b, idx) => {
+      const boutId = slugifyId(
+        'bout',
+        `${competition.id}_${b.weight}_${b.athleteId}_${b.round}_${b.opponentName}_${idx}`
+      );
+      const docPayload = {
+        id: boutId,
+        seasonId: competition.seasonId,
+        competitionId: competition.id,
+        competitionName: competition.name,
+        canonicalEventId: competition.canonicalEventId || '',
+        canonicalEventName: competition.canonicalEventName || competition.name,
+        date: competition.date || '',
+        eventType: 'tournament',
+        isConference: Boolean(competition.isConference),
+        isPostseason: Boolean(competition.isPostseason),
+        source: 'flo_csv',
+        weight: b.weight,
+        round: b.round,
+        roundOrder: b.roundOrder,
+        boutNumber: b.boutNumber,
+        athleteId: b.athleteId,
+        wrestlerName: b.wrestlerName,
+        opponentName: b.opponentName,
+        opponentSchool: b.opponentSchool,
+        result: b.result,
+        method: b.method,
+        scoreDetail: b.scoreDetail,
+        ptsFor: b.ptsFor,
+        ptsAgainst: b.ptsAgainst,
+        durationSec: b.durationSec,
+        placement: b.placement || '',
+        td: b.td || 0,
+        rv: b.rv || 0,
+        esc: b.esc || 0,
+        nf: b.nf || 0,
+        hasScoreSheetStats: false
+      };
+
+      boutMap.set(boutId, docPayload);
+      batch.set(doc(db, BOUTS_COLLECTION, boutId), docPayload, { merge: true });
+    });
+
+    const updatedComp = {
+      ...competition,
+      tournamentFinish: tournamentFinish || competition.tournamentFinish || '',
+      tournamentTeamPts:
+        tournamentTeamPts !== '' && tournamentTeamPts != null
+          ? Number(tournamentTeamPts)
+          : competition.tournamentTeamPts ?? null,
+      floCsvImported: true,
+      boutCount: parsedBouts.length
+    };
+
+    const nextComps = [...competitions.filter((c) => c.id !== competition.id), updatedComp].sort(
+      (a, b) => (a.date || '').localeCompare(b.date || '')
+    );
+    const nextBouts = Array.from(boutMap.values());
+
+    batch.set(doc(db, COMP_COLLECTION, competition.id), updatedComp, { merge: true });
+
+    setCompetitions(nextComps);
+    setBouts(nextBouts);
+    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+
+    try {
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(
+        `Saved ${parsedBouts.length} FloWrestling bouts for "${competition.name}" to ${BOUTS_COLLECTION}.`
+      );
+    } catch (err) {
+      console.error('[mwrest] Save Flo bouts error:', err);
+      setCloudStatus('error');
+      setStatusBanner(`Error saving tournament bouts: ${err?.message}`);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
       {/* =================================================================== */}
@@ -1032,7 +1480,7 @@ export default function App() {
               {cloudStatus === 'synced' ? (
                 <>
                   {renderLucideIcon(Cloud, 'w-3.5 h-3.5 text-emerald-400')}
-                  <span>Cloud Synced ({roster.length})</span>
+                  <span>Cloud Synced ({bouts.length})</span>
                 </>
               ) : cloudStatus === 'syncing' ? (
                 <>
@@ -1222,6 +1670,7 @@ export default function App() {
             seasonRoster={seasonRoster}
             seasonComps={seasonComps}
             dualStats={dualStats}
+            boutsCount={bouts.filter((b) => b.seasonId === selectedSeason).length}
             onOpenPillar={(pillarId, subSection) => {
               if (subSection) setMasterSection(subSection);
               setActivePillar(pillarId);
@@ -1249,6 +1698,20 @@ export default function App() {
             onDeleteComp={deleteCompetitionItem}
             onSaveSeason={persistSeasonItem}
             onNotify={setStatusBanner}
+          />
+        ) : activePillar === 'ingest' ? (
+          <MatchIngestionSection
+            seasons={seasons}
+            selectedSeason={selectedSeason}
+            setSelectedSeason={setSelectedSeason}
+            seasonComps={seasonComps}
+            allRoster={roster}
+            existingBouts={bouts}
+            onSaveFloTournament={saveFloTournamentBouts}
+            onGoToSchedule={() => {
+              setMasterSection('schedule');
+              setActivePillar('master');
+            }}
           />
         ) : (
           <PillarRoadmapView
@@ -1288,6 +1751,7 @@ function FivePillarLandingPage({
   seasonRoster,
   seasonComps,
   dualStats,
+  boutsCount,
   onOpenPillar
 }) {
   const weightsCovered = WEIGHT_CLASSES.filter((w) =>
@@ -1311,16 +1775,16 @@ function FivePillarLandingPage({
     },
     {
       id: 'ingest',
-      step: 'PILLAR 2 • PHASE 2–3',
+      step: 'PILLAR 2 • ACTIVE',
       title: 'Match & Tournament Ingestion',
       subtitle: 'FloWrestling CSV + TrackWrestling Print Score Sheet Parser',
       description:
         'Import FloWrestling CSV exports for round-by-round tournament boxes and place finishes, then merge TrackWrestling Print Score Sheets for Td3/R2/E1 telemetry.',
       icon: Upload,
-      status: 'Next Build',
-      statusClass: 'bg-amber-100 text-amber-900 border-amber-300',
-      metric: 'Dual & Tournament Parsers',
-      actionLabel: 'View Ingestion Spec'
+      status: 'Flo CSV Ready',
+      statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      metric: `${boutsCount} Season Bouts Loaded`,
+      actionLabel: 'Open Ingestion Workbench'
     },
     {
       id: 'boxscores',
@@ -1436,11 +1900,11 @@ function FivePillarLandingPage({
           </button>
           <button
             type="button"
-            onClick={() => onOpenPillar('master', 'schedule')}
-            className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3.5 py-2 rounded-md transition cursor-pointer"
+            onClick={() => onOpenPillar('ingest')}
+            className="inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3.5 py-2 rounded-md transition cursor-pointer"
           >
-            {renderLucideIcon(Calendar, 'h-3.5 w-3.5')}
-            Manage Schedule
+            {renderLucideIcon(Upload, 'h-3.5 w-3.5')}
+            Import Flo CSV
           </button>
         </div>
       </div>
@@ -1521,7 +1985,6 @@ function MasterDataSection({
   onSaveSeason,
   onNotify
 }) {
-  // 8-field individual wrestler form state
   const [editingAthleteId, setEditingAthleteId] = useState(null);
   const [name, setName] = useState('');
   const [classYear, setClassYear] = useState('Fr.');
@@ -1533,22 +1996,18 @@ function MasterDataSection({
   const [pronunciation, setPronunciation] = useState('');
   const [aliasesInput, setAliasesInput] = useState('');
 
-  // Bulk TSV paste + fuzzy identity confirmation queue
   const [bulkLines, setBulkLines] = useState('');
   const [pendingFuzzyQueue, setPendingFuzzyQueue] = useState([]);
   const [rosterSearch, setRosterSearch] = useState('');
 
-  // Carry-over returning wrestlers modal state
   const [showCarryOverModal, setShowCarryOverModal] = useState(false);
   const [carrySourceSeason, setCarrySourceSeason] = useState('');
   const [selectedReturnerIds, setSelectedReturnerIds] = useState({});
 
-  // Merge duplicate athletes modal state
   const [showMergeModal, setShowMergeModal] = useState(false);
   const [mergePrimaryId, setMergePrimaryId] = useState('');
   const [mergeDuplicateId, setMergeDuplicateId] = useState('');
 
-  // Schedule form state
   const [compDate, setCompDate] = useState('');
   const [compName, setCompName] = useState('');
   const [selectedSeriesId, setSelectedSeriesId] = useState('__AUTO__');
@@ -1559,16 +2018,13 @@ function MasterDataSection({
   const [isConference, setIsConference] = useState(false);
   const [isPostseason, setIsPostseason] = useState(false);
 
-  // Bulk schedule TSV paste + fuzzy series confirmation queue
   const [bulkScheduleLines, setBulkScheduleLines] = useState('');
   const [pendingSeriesQueue, setPendingSeriesQueue] = useState([]);
 
-  // Merge Event Series modal state
   const [showSeriesMergeModal, setShowSeriesMergeModal] = useState(false);
   const [mergePrimarySeriesId, setMergePrimarySeriesId] = useState('');
   const [mergeDuplicateSeriesId, setMergeDuplicateSeriesId] = useState('');
 
-  // Season ruleset form state
   const [newSeasonId, setNewSeasonId] = useState('');
   const [tdPoints, setTdPoints] = useState(3);
 
@@ -1718,10 +2174,6 @@ function MasterDataSection({
     resetWrestlerForm();
   }
 
-  /**
-   * Parses 8-column tab-separated Excel/Sheets paste:
-   * 0: Name | 1: Class | 2: Weight Class | 3: Height | 4: Hometown | 5: High School | 6: Major | 7: Pronunciation
-   */
   async function handleParseAndImportTsv() {
     const lines = String(bulkLines || '')
       .replace(/\r/g, '')
@@ -1875,11 +2327,6 @@ function MasterDataSection({
     setSelectedSeriesId('__AUTO__');
   }
 
-  /**
-   * Parses tab-separated Excel/Sheets schedule paste:
-   * 0: Date | 1: Event / Opponent | 2: Type (Dual/Tournament) | 3: Site (Home/Away/Neutral) |
-   * 4: Venue | 5: Start Wt (125-285) | 6: CC Flag | 7: Postseason Flag
-   */
   async function handleParseAndImportScheduleTsv() {
     const lines = String(bulkScheduleLines || '')
       .replace(/\r/g, '')
@@ -1902,7 +2349,6 @@ function MasterDataSection({
       const col1 = (cols[1] || '').trim();
       if (!col0 && !col1) return;
 
-      // Skip pasted header row
       if (
         idx === 0 &&
         /^(date|day)$/i.test(col0) &&
@@ -2686,7 +3132,6 @@ function MasterDataSection({
       {/* SCHEDULE SUB-SECTION */}
       {masterSection === 'schedule' && (
         <div className="space-y-5">
-          {/* FUZZY CANONICAL EVENT SERIES CONFIRMATION QUEUE */}
           {pendingSeriesQueue.length > 0 && (
             <div className="bg-amber-50 border-2 border-amber-400 rounded-xl p-4 shadow-sm space-y-3">
               <div className="flex items-center justify-between">
@@ -3234,14 +3679,445 @@ function MasterDataSection({
 }
 
 // ============================================================================
-// 4. ROADMAP PILLAR VIEW (PHASES 2–5)
+// 4. PILLAR 2: MATCH & TOURNAMENT INGESTION (STAGE A: FLOWRESTLING CSV)
+// ============================================================================
+function MatchIngestionSection({
+  seasons,
+  selectedSeason,
+  setSelectedSeason,
+  seasonComps,
+  allRoster,
+  existingBouts,
+  onSaveFloTournament,
+  onGoToSchedule
+}) {
+  const tournaments = useMemo(
+    () => seasonComps.filter((c) => c.eventType === 'tournament'),
+    [seasonComps]
+  );
+
+  const [selectedCompId, setSelectedCompId] = useState('');
+  const [targetSchool, setTargetSchool] = useState('Gettysburg');
+  const [csvRawText, setCsvRawText] = useState('');
+  const [csvFileName, setCsvFileName] = useState('');
+  const [tourneyFinish, setTourneyFinish] = useState('');
+  const [tourneyTeamPts, setTourneyTeamPts] = useState('');
+  const [parseError, setParseError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const activeComp = useMemo(
+    () => tournaments.find((t) => t.id === selectedCompId) || tournaments[0] || null,
+    [tournaments, selectedCompId]
+  );
+
+  useEffect(() => {
+    if (activeComp) {
+      setTourneyFinish(activeComp.tournamentFinish || '');
+      setTourneyTeamPts(
+        activeComp.tournamentTeamPts != null ? String(activeComp.tournamentTeamPts) : ''
+      );
+    }
+  }, [activeComp?.id]);
+
+  const parsedPreview = useMemo(() => {
+    if (!csvRawText.trim()) return null;
+    try {
+      const res = parseFloWrestlingTournamentCsv(csvRawText, {
+        targetSchool,
+        allRoster
+      });
+      return res;
+    } catch (err) {
+      return { error: err?.message || 'Unable to parse FloWrestling CSV.' };
+    }
+  }, [csvRawText, targetSchool, allRoster]);
+
+  function handleCsvFileUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCsvFileName(file.name);
+    setParseError('');
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      setCsvRawText(String(ev.target?.result || ''));
+    };
+    reader.readAsText(file);
+  }
+
+  async function handleCommitFloCsv() {
+    if (!activeComp || !parsedPreview || parsedPreview.error || !parsedPreview.bouts.length) return;
+    setSaving(true);
+    setParseError('');
+    try {
+      await onSaveFloTournament({
+        competition: activeComp,
+        parsedBouts: parsedPreview.bouts,
+        tournamentFinish: tourneyFinish.trim(),
+        tournamentTeamPts: tourneyTeamPts.trim()
+      });
+    } catch (err) {
+      setParseError(err?.message || 'Failed to save bouts.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const savedEventBouts = useMemo(() => {
+    if (!activeComp) return [];
+    return existingBouts.filter((b) => b.competitionId === activeComp.id);
+  }, [existingBouts, activeComp]);
+
+  return (
+    <div className="space-y-5">
+      {/* TOP BAR: SEASON + TOURNAMENT SELECTOR */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-2 bg-amber-100 text-amber-950 border border-amber-300 px-3 py-1.5 rounded-lg text-xs font-extrabold">
+            {renderLucideIcon(FileSpreadsheet, 'h-4 w-4 text-amber-800')}
+            Stage A: FloWrestling Tournament CSV Parser
+          </div>
+          <span className="text-xs text-slate-500">
+            Stage B (TrackWrestling Print Score Sheet telemetry) comes next.
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold uppercase text-slate-500">Season:</span>
+          <select
+            value={selectedSeason}
+            onChange={(e) => setSelectedSeason(e.target.value)}
+            className="bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 text-xs sm:text-sm font-bold text-red-950"
+          >
+            {seasons.map((s) => (
+              <option key={s.seasonId} value={s.seasonId}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {tournaments.length === 0 ? (
+        <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-3">
+          <div className="flex items-center gap-2 text-red-900 font-bold text-sm">
+            {renderLucideIcon(AlertTriangle, 'h-4 w-4 text-amber-600')}
+            No Tournaments Found on {selectedSeason} Schedule
+          </div>
+          <p className="text-xs text-slate-600">
+            Add at least one tournament event on your {selectedSeason} schedule first so FloWrestling
+            CSV bouts bind to a scheduled tournament and canonical event series.
+          </p>
+          <button
+            type="button"
+            onClick={onGoToSchedule}
+            className="inline-flex items-center gap-1.5 bg-red-900 hover:bg-red-800 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+          >
+            Open Schedule Manager
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT: CSV UPLOAD & SETTINGS */}
+          <div className="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+              1. Import FloWrestling CSV
+            </h2>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Target Tournament ({selectedSeason})
+              </label>
+              <select
+                value={activeComp?.id || ''}
+                onChange={(e) => setSelectedCompId(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-bold text-slate-900"
+              >
+                {tournaments.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.date ? `${t.date} — ` : ''}
+                    {t.name} {t.floCsvImported ? `(${t.boutCount || 0} bouts)` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Team Finish (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={tourneyFinish}
+                  onChange={(e) => setTourneyFinish(e.target.value)}
+                  placeholder="e.g., 5th / 16"
+                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Team Pts (Optional)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={tourneyTeamPts}
+                  onChange={(e) => setTourneyTeamPts(e.target.value)}
+                  placeholder="e.g., 88.5"
+                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Upload FloWrestling CSV File
+              </label>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                onChange={handleCsvFileUpload}
+                className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-bold file:bg-red-900 file:text-white hover:file:bg-red-800 cursor-pointer"
+              />
+              {csvFileName && (
+                <div className="text-[11px] text-emerald-700 font-semibold mt-1">
+                  Loaded: {csvFileName}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Team School Filter in CSV
+              </label>
+              {parsedPreview?.schools?.length > 0 ? (
+                <select
+                  value={targetSchool}
+                  onChange={(e) => setTargetSchool(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs font-bold"
+                >
+                  {parsedPreview.schools.map((sch) => (
+                    <option key={sch} value={sch}>
+                      {sch}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={targetSchool}
+                  onChange={(e) => setTargetSchool(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                />
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Or Paste Raw Flo CSV Text
+              </label>
+              <textarea
+                rows={5}
+                value={csvRawText}
+                onChange={(e) => setCsvRawText(e.target.value)}
+                placeholder="Weight Class,Round,Bout,Wrestler 1,Wrestler 2,Result..."
+                className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-[11px] font-mono whitespace-pre overflow-x-auto"
+              />
+            </div>
+
+            {(parseError || parsedPreview?.error) && (
+              <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-md p-2.5 text-xs">
+                {parseError || parsedPreview.error}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={
+                saving || !parsedPreview || Boolean(parsedPreview.error) || !parsedPreview.bouts.length
+              }
+              onClick={handleCommitFloCsv}
+              className="w-full bg-red-900 hover:bg-red-800 disabled:opacity-40 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+            >
+              {saving
+                ? 'Saving Tournament Bouts...'
+                : `Save ${parsedPreview?.bouts?.length || 0} ${targetSchool} Bouts to Firestore`}
+            </button>
+          </div>
+
+          {/* RIGHT: ROUND-BY-ROUND TOURNAMENT BOX PREVIEW */}
+          <div className="lg:col-span-8 space-y-4">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <div>
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                    {parsedPreview && !parsedPreview.error
+                      ? `Parsed Tournament Box Preview — ${targetSchool} (${parsedPreview.wrestlerBoxes.length} Wrestlers, ${parsedPreview.bouts.length} Bouts)`
+                      : activeComp
+                      ? `Saved Bouts for ${activeComp.name} (${savedEventBouts.length})`
+                      : 'Tournament Box Preview'}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {parsedPreview && !parsedPreview.error
+                      ? `Scanned ${parsedPreview.totalCsvRows} total tournament bouts across ${parsedPreview.schools.length} teams.`
+                      : 'Upload or paste a FloWrestling CSV export on the left to preview round-by-round results and place finishes.'}
+                  </p>
+                </div>
+              </div>
+
+              {parsedPreview && !parsedPreview.error && parsedPreview.wrestlerBoxes.length > 0 ? (
+                <div className="space-y-4">
+                  {parsedPreview.wrestlerBoxes.map((box) => (
+                    <div
+                      key={`${box.weight}_${box.athleteId}`}
+                      className="border border-slate-200 rounded-lg overflow-hidden"
+                    >
+                      <div className="bg-slate-100 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
+                        <div className="flex items-center gap-2">
+                          <span className="bg-red-900 text-white text-xs font-extrabold px-2 py-0.5 rounded">
+                            {box.weight}
+                          </span>
+                          <span className="font-extrabold text-sm text-slate-900">
+                            {box.wrestlerName}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              box.identityStatus === 'exact'
+                                ? 'bg-emerald-100 text-emerald-900'
+                                : box.identityStatus === 'fuzzy'
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {box.identityStatus === 'exact'
+                              ? 'Roster Linked'
+                              : box.identityStatus === 'fuzzy'
+                              ? 'Fuzzy Roster Match'
+                              : 'Unlinked / New'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-bold text-slate-700">
+                            Record: {box.wins}-{box.losses}
+                          </span>
+                          {box.placeFinish && (
+                            <span className="bg-amber-400 text-slate-950 font-extrabold px-2 py-0.5 rounded">
+                              {box.placeFinish} Place
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 text-slate-500 uppercase bg-white">
+                              <th className="py-1.5 px-3 text-left">Round</th>
+                              <th className="py-1.5 px-3 text-left">Opponent</th>
+                              <th className="py-1.5 px-2 text-center">Res</th>
+                              <th className="py-1.5 px-3 text-left">Score / Method</th>
+                              <th className="py-1.5 px-2 text-center">Time</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {box.bouts.map((b, i) => (
+                              <tr key={i} className="hover:bg-slate-50">
+                                <td className="py-1.5 px-3 font-medium text-slate-700">
+                                  {b.round || '—'}
+                                </td>
+                                <td className="py-1.5 px-3 text-slate-900">
+                                  <strong>{b.opponentName}</strong>
+                                  {b.opponentSchool && (
+                                    <span className="text-slate-500"> ({b.opponentSchool})</span>
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-2 text-center">
+                                  <span
+                                    className={`font-extrabold ${
+                                      b.result === 'W'
+                                        ? 'text-emerald-700'
+                                        : b.result === 'L'
+                                        ? 'text-rose-700'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {b.result}
+                                  </span>
+                                </td>
+                                <td className="py-1.5 px-3 font-semibold text-slate-800">
+                                  {b.scoreDetail}
+                                </td>
+                                <td className="py-1.5 px-2 text-center text-slate-500">
+                                  {formatDuration(b.durationSec) || '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : savedEventBouts.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 uppercase text-slate-500">
+                        <th className="py-2 px-2 text-center">Wt</th>
+                        <th className="py-2 px-3 text-left">Wrestler</th>
+                        <th className="py-2 px-3 text-left">Round</th>
+                        <th className="py-2 px-3 text-left">Opponent</th>
+                        <th className="py-2 px-2 text-center">Res</th>
+                        <th className="py-2 px-3 text-left">Result Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {savedEventBouts
+                        .slice()
+                        .sort(
+                          (a, b) =>
+                            Number(a.weight) - Number(b.weight) ||
+                            a.wrestlerName.localeCompare(b.wrestlerName) ||
+                            (a.roundOrder || 0) - (b.roundOrder || 0)
+                        )
+                        .map((b) => (
+                          <tr key={b.id} className="hover:bg-slate-50">
+                            <td className="py-2 px-2 text-center font-bold text-red-900">
+                              {b.weight}
+                            </td>
+                            <td className="py-2 px-3 font-bold text-slate-900">{b.wrestlerName}</td>
+                            <td className="py-2 px-3 text-slate-600">{b.round}</td>
+                            <td className="py-2 px-3 text-slate-800">
+                              {b.opponentName}{' '}
+                              {b.opponentSchool ? `(${b.opponentSchool})` : ''}
+                            </td>
+                            <td className="py-2 px-2 text-center font-extrabold">{b.result}</td>
+                            <td className="py-2 px-3 font-semibold">{b.scoreDetail}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="border border-dashed border-slate-300 rounded-lg p-8 text-center text-xs text-slate-500">
+                  Select a tournament on the left and upload or paste its FloWrestling CSV file
+                  (e.g., <code>MessiahPetrofesInvitational.csv</code>) to preview and import bouts.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 5. ROADMAP PILLAR VIEW (PHASES 3–5)
 // ============================================================================
 function PillarRoadmapView({ pillarId, onBackHome, onOpenMaster }) {
   const specs = {
-    ingest: {
-      title: 'Pillar 2: Match & Tournament Ingestion (Phase 2–3)',
-      desc: 'Parses FloWrestling tournament CSV exports for round-by-round bracket results and place finishes, then merges TrackWrestling Print Score Sheet scoring telemetry (Td3, R2, E1, N2/3/4) into master_bouts.'
-    },
     boxscores: {
       title: 'Pillar 3: Event Box Scores & Recaps (Phase 3–4)',
       desc: 'Generates 10-weight dual meet box scores and tournament round boxes ready to export as Sidearm Sports HTML.'
