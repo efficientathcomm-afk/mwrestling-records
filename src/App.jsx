@@ -675,6 +675,282 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
 }
 
 // ============================================================================
+// 2A-2. TRACKWRESTLING TOURNAMENT TEAM SUMMARY TEXT PARSER
+// ============================================================================
+function parseTrackSummaryOutcomeParen(rawParen) {
+  const s = String(rawParen || '').trim();
+  const timeMatch = s.match(/(\d{1,2}:\d{2})/);
+  const timeStr = timeMatch ? timeMatch[1] : '';
+  const durationSec = timeStr ? parseTimeToSec(timeStr) : null;
+  const scoreMatch = s.match(/(\d+\s*-\s*\d+)/);
+  const scorePart = scoreMatch ? scoreMatch[1].replace(/\s+/g, '') : '';
+  const [wPts, lPts] = scorePart ? scorePart.split('-').map(Number) : [null, null];
+  const otMatch = s.match(/\b(SV-\d+|SV|TB-\d+|TB|UTB)\b/i);
+  const otSuffix = otMatch ? ` ${otMatch[1].toUpperCase()}` : '';
+
+  if (/^bye$/i.test(s)) {
+    return { method: 'BYE', scoreDetail: 'Bye', winnerScore: null, loserScore: null, durationSec: null };
+  }
+  if (/^(Fall|F|Pin)\b/i.test(s)) {
+    return {
+      method: 'FALL',
+      scoreDetail: timeStr ? `FALL ${timeStr}` : 'FALL',
+      winnerScore: wPts,
+      loserScore: lPts,
+      durationSec
+    };
+  }
+  if (/^(TF|Tech)\b/i.test(s)) {
+    const label = [scorePart, timeStr].filter(Boolean).join(' ');
+    return {
+      method: 'TF',
+      scoreDetail: label ? `TF ${label}` : 'TF',
+      winnerScore: wPts,
+      loserScore: lPts,
+      durationSec
+    };
+  }
+  if (/^(MD|Maj)\b/i.test(s)) {
+    return {
+      method: 'MD',
+      scoreDetail: scorePart ? `MD ${scorePart}` : 'MD',
+      winnerScore: wPts,
+      loserScore: lPts,
+      durationSec: null
+    };
+  }
+  if (/^Dec\b/i.test(s)) {
+    return {
+      method: 'DEC',
+      scoreDetail: scorePart ? `DEC ${scorePart}${otSuffix}` : `DEC${otSuffix}`,
+      winnerScore: wPts,
+      loserScore: lPts,
+      durationSec: null
+    };
+  }
+  if (/^(M\.?\s*For|MFF)\b/i.test(s)) {
+    return { method: 'M-FOR', scoreDetail: 'M FOR', winnerScore: null, loserScore: null, durationSec: null };
+  }
+  if (/^(For\.?|FF)\b/i.test(s)) {
+    return { method: 'FOR', scoreDetail: 'FOR', winnerScore: null, loserScore: null, durationSec: null };
+  }
+  if (/^(Inj\.?|Def\.?)\b/i.test(s)) {
+    return {
+      method: 'DEF',
+      scoreDetail: timeStr ? `DEF ${timeStr}` : 'DEF',
+      winnerScore: wPts,
+      loserScore: lPts,
+      durationSec
+    };
+  }
+  if (/^DQ\b/i.test(s)) {
+    return { method: 'DQ', scoreDetail: 'DQ', winnerScore: null, loserScore: null, durationSec: null };
+  }
+  return { method: 'DEC', scoreDetail: s || 'DEC', winnerScore: wPts, loserScore: lPts, durationSec };
+}
+
+function parseTrackWrestlingTournamentSummary(rawText, { targetSchool = 'Gettysburg', allRoster = [] }) {
+  const lines = String(rawText || '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (!lines.length) {
+    return { error: 'Pasted TrackWrestling Team Results text is empty.' };
+  }
+
+  let detectedTeam = targetSchool.trim() || 'Gettysburg';
+  const teamHeaderIdx = lines.findIndex((l) => /^team\s*:?$/i.test(l));
+  if (teamHeaderIdx !== -1 && lines[teamHeaderIdx + 1]) {
+    const candidateTeam = lines[teamHeaderIdx + 1];
+    if (!/^(weight|summary|stats|tw event)$/i.test(candidateTeam)) {
+      detectedTeam = candidateTeam;
+    }
+  } else {
+    const inlineTeamLine = lines.find((l) => /^team\s*:\s*\S+/i.test(l));
+    if (inlineTeamLine) {
+      detectedTeam = inlineTeamLine.replace(/^team\s*:\s*/i, '').trim();
+    }
+  }
+
+  const targetNorm = detectedTeam.toLowerCase();
+  const schoolSet = new Set([detectedTeam]);
+  const matchedBouts = [];
+  let currentWeight = '';
+  let summaryLinesScanned = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Weight row (e.g., "125" or "125 lbs")
+    const wtMatch = line.match(/^(125|133|141|149|157|165|174|184|197|285)(?:\s*lbs?)?$/i);
+    if (wtMatch) {
+      currentWeight = wtMatch[1];
+      continue;
+    }
+
+    // Bout summary row: "Champ. Round 1 - Tank Spelta (Gettysburg) over Jordan Busby (Alfred State) (TF 17-2 6:39)"
+    // Also supports inline tab-separated "125\tChamp. Round 1 - ..."
+    const inlineWtMatch = line.match(/^(125|133|141|149|157|165|174|184|197|285)\s+(.+\s+(?:over|def\.?)\s+.+)$/i);
+    const activeWt = inlineWtMatch ? inlineWtMatch[1] : currentWeight;
+    const summaryText = inlineWtMatch ? inlineWtMatch[2].trim() : line;
+
+    const boutMatch = summaryText.match(
+      /^(?:(.+?)\s+-\s+)?(.+?)\s+\(([^()]+)\)\s+(?:over|def\.?)\s+(.+?)\s+\(([^()]+)\)\s+\(([^()]+)\)$/i
+    );
+    const byeMatch = !boutMatch
+      ? summaryText.match(/^(?:(.+?)\s+-\s+)?(.+?)\s+\(([^()]+)\)\s+received a bye$/i)
+      : null;
+
+    if (!boutMatch && !byeMatch) continue;
+    summaryLinesScanned++;
+
+    const weight = activeWt || '125';
+
+    if (byeMatch) {
+      const round = (byeMatch[1] || '').trim();
+      const wName = (byeMatch[2] || '').trim();
+      const wTeam = (byeMatch[3] || '').trim();
+      if (wTeam) schoolSet.add(wTeam);
+      if (!wTeam.toLowerCase().includes(targetNorm)) continue;
+
+      const identity = resolveAthleteIdentity(wName, allRoster);
+      const canonicalName = identity.athlete?.name || wName;
+      const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+
+      matchedBouts.push({
+        csvRowIndex: i + 1,
+        weight,
+        round,
+        roundOrder: getRoundSortOrder(round),
+        athleteId,
+        wrestlerName: canonicalName,
+        rawWrestlerName: wName,
+        identityStatus: identity.matchType,
+        opponentName: 'Bye',
+        opponentSchool: '',
+        result: 'BYE',
+        method: 'BYE',
+        scoreDetail: 'Bye',
+        winnerScore: null,
+        loserScore: null,
+        durationSec: null,
+        isExhibition: false,
+        td: 0,
+        rv: 0,
+        esc: 0,
+        nf: 0
+      });
+      continue;
+    }
+
+    const round = (boutMatch[1] || '').trim();
+    const winName = (boutMatch[2] || '').trim();
+    const winTeam = (boutMatch[3] || '').trim();
+    const loseName = (boutMatch[4] || '').trim();
+    const loseTeam = (boutMatch[5] || '').trim();
+    const rawOutcome = (boutMatch[6] || '').trim();
+
+    if (winTeam) schoolSet.add(winTeam);
+    if (loseTeam) schoolSet.add(loseTeam);
+
+    const winMatches = winTeam.toLowerCase().includes(targetNorm);
+    const loseMatches = loseTeam.toLowerCase().includes(targetNorm);
+    if (!winMatches && !loseMatches) continue;
+
+    const parsedOutcome = parseTrackSummaryOutcomeParen(rawOutcome);
+    const ourName = winMatches ? winName : loseName;
+    const oppName = winMatches ? loseName : winName;
+    const oppSchool = winMatches ? loseTeam : winTeam;
+    const outcome = parsedOutcome.method === 'BYE' ? 'BYE' : winMatches ? 'W' : 'L';
+
+    const identity = resolveAthleteIdentity(ourName, allRoster);
+    const canonicalName = identity.athlete?.name || ourName;
+    const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+
+    matchedBouts.push({
+      csvRowIndex: i + 1,
+      weight,
+      round,
+      roundOrder: getRoundSortOrder(round),
+      athleteId,
+      wrestlerName: canonicalName,
+      rawWrestlerName: ourName,
+      identityStatus: identity.matchType,
+      opponentName: oppName,
+      opponentSchool: oppSchool,
+      result: outcome,
+      method: parsedOutcome.method,
+      scoreDetail: parsedOutcome.scoreDetail,
+      winnerScore: parsedOutcome.winnerScore,
+      loserScore: parsedOutcome.loserScore,
+      durationSec: parsedOutcome.durationSec,
+      isExhibition: false,
+      td: 0,
+      rv: 0,
+      esc: 0,
+      nf: 0
+    });
+  }
+
+  if (!summaryLinesScanned) {
+    return {
+      error:
+        'Could not detect any TrackWrestling Team Results lines (e.g., "Champ. Round 1 - Wrestler A (Gettysburg) over Wrestler B (Opponent) (Dec 9-4)").'
+    };
+  }
+
+  const boxMap = new Map();
+  for (const b of matchedBouts) {
+    const key = `${b.weight}__${b.athleteId}`;
+    if (!boxMap.has(key)) {
+      boxMap.set(key, {
+        weight: b.weight,
+        athleteId: b.athleteId,
+        wrestlerName: b.wrestlerName,
+        identityStatus: b.identityStatus,
+        bouts: [],
+        wins: 0,
+        losses: 0,
+        placeFinish: ''
+      });
+    }
+    const box = boxMap.get(key);
+    box.bouts.push(b);
+    if (b.result === 'W') box.wins++;
+    if (b.result === 'L') box.losses++;
+    const place = inferPlacementFromRound(b.round, b.result);
+    if (place) box.placeFinish = place;
+  }
+
+  const wrestlerBoxes = Array.from(boxMap.values())
+    .map((box) => {
+      box.bouts.sort((a, b) => a.roundOrder - b.roundOrder || a.csvRowIndex - b.csvRowIndex);
+      let unlabelledSeq = 0;
+      box.bouts.forEach((b) => {
+        if (!b.round) {
+          unlabelledSeq++;
+          b.round = `Round ${unlabelledSeq}`;
+          b.roundOrder = unlabelledSeq * 10;
+        }
+      });
+      return box;
+    })
+    .sort(
+      (a, b) =>
+        Number(a.weight) - Number(b.weight) || a.wrestlerName.localeCompare(b.wrestlerName)
+    );
+
+  return {
+    schools: Array.from(schoolSet).sort(),
+    totalCsvRows: summaryLinesScanned,
+    bouts: matchedBouts,
+    wrestlerBoxes
+  };
+}
+
+// ============================================================================
 // 2B. TRACKWRESTLING DUAL PRINT SCORE SHEET PARSER
 // ============================================================================
 function extractScoringTelemetry(lines) {
@@ -7722,12 +7998,22 @@ function MatchIngestionSection({
   const parsedPreview = useMemo(() => {
     if (!csvRawText.trim()) return null;
     try {
+      const trimmed = csvRawText.trim();
+      const looksLikeTrackSummary =
+        /(?:^|\n)\s*Team\s*:?/i.test(trimmed) ||
+        /\)\s+(?:over|def\.?)\s+.+\([^()]+\)\s*\([^()]+\)/i.test(trimmed);
+      if (looksLikeTrackSummary) {
+        return parseTrackWrestlingTournamentSummary(csvRawText, {
+          targetSchool,
+          allRoster
+        });
+      }
       return parseFloWrestlingTournamentCsv(csvRawText, {
         targetSchool,
         allRoster
       });
     } catch (err) {
-      return { error: err?.message || 'Unable to parse FloWrestling CSV.' };
+      return { error: err?.message || 'Unable to parse tournament bouts.' };
     }
   }, [csvRawText, targetSchool, allRoster]);
 
@@ -7848,7 +8134,7 @@ function MatchIngestionSection({
             }`}
           >
             {renderLucideIcon(FileSpreadsheet, 'h-4 w-4')}
-            Tournament CSV (FloWrestling)
+            Tournament (Flo CSV / Track Summary)
           </button>
         </div>
 
@@ -8134,11 +8420,11 @@ function MatchIngestionSection({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT: STEP 1 FLO CSV UPLOAD + STEP 2 TRACK SCORE SHEET ENRICHMENT */}
+          {/* LEFT: STEP 1 FLO CSV / TRACK SUMMARY UPLOAD + STEP 2 TRACK SCORE SHEET ENRICHMENT */}
           <div className="lg:col-span-4 space-y-4">
             <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
               <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-                1. Import FloWrestling CSV
+                1. Import Tournament Bouts
               </h2>
 
               <div>
@@ -8235,13 +8521,15 @@ function MatchIngestionSection({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Or Paste Raw Flo CSV / Tabular Text
+                  Paste Flo CSV or TrackWrestling Team Results
                 </label>
                 <textarea
-                  rows={4}
+                  rows={5}
                   value={csvRawText}
                   onChange={(e) => setCsvRawText(e.target.value)}
-                  placeholder="Date,Weight,Round,Winning Wrestler,Winning Team,Result,Win Type,Losing Wrestler,Losing Team,City,State,Event..."
+                  placeholder={
+                    'Paste FloWrestling CSV OR TrackWrestling Team Results:\nTeam:\nGettysburg\nWeight\nSummary\n125\nChamp. Round 1 - Tank Spelta (Gettysburg) over Jordan Busby (Alfred State) (TF 17-2 6:39)'
+                  }
                   className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-[11px] font-mono whitespace-pre overflow-x-auto"
                 />
               </div>
