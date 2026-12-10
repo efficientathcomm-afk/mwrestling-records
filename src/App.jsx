@@ -591,38 +591,45 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
     if (!winMatches && !loseMatches) return;
 
     const parsedOutcome = parseFloScoreAndTime(rawResult, rawWinType);
-    const ourName = winMatches ? winName : loseName;
-    const oppName = winMatches ? loseName || 'Bye' : winName;
-    const oppSchool = winMatches ? loseTeam : winTeam;
-    const outcome = parsedOutcome.method === 'BYE' ? 'BYE' : winMatches ? 'W' : 'L';
 
-    const identity = resolveAthleteIdentity(ourName, allRoster);
-    const canonicalName = identity.athlete?.name || ourName;
-    const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+    const buildSideBout = (isWinnerSide) => {
+      const ourName = isWinnerSide ? winName : loseName;
+      const oppName = isWinnerSide ? loseName || 'Bye' : winName;
+      const oppSchool = isWinnerSide ? loseTeam : winTeam;
+      const outcome =
+        parsedOutcome.method === 'BYE' ? 'BYE' : isWinnerSide ? 'W' : 'L';
 
-    matchedBouts.push({
-      csvRowIndex: idx + headerIdx + 2,
-      weight,
-      round,
-      roundOrder: getRoundSortOrder(round),
-      athleteId,
-      wrestlerName: canonicalName,
-      rawWrestlerName: ourName,
-      identityStatus: identity.matchType,
-      opponentName: oppName,
-      opponentSchool: oppSchool,
-      result: outcome,
-      method: parsedOutcome.method,
-      scoreDetail: parsedOutcome.scoreDetail,
-      winnerScore: parsedOutcome.winnerScore,
-      loserScore: parsedOutcome.loserScore,
-      durationSec: parsedOutcome.durationSec,
-      isExhibition: false,
-      td: 0,
-      rv: 0,
-      esc: 0,
-      nf: 0
-    });
+      const identity = resolveAthleteIdentity(ourName, allRoster);
+      const canonicalName = identity.athlete?.name || ourName;
+      const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+
+      matchedBouts.push({
+        csvRowIndex: idx + headerIdx + 2,
+        weight,
+        round,
+        roundOrder: getRoundSortOrder(round),
+        athleteId,
+        wrestlerName: canonicalName,
+        rawWrestlerName: ourName,
+        identityStatus: identity.matchType,
+        opponentName: oppName,
+        opponentSchool: oppSchool,
+        result: outcome,
+        method: parsedOutcome.method,
+        scoreDetail: parsedOutcome.scoreDetail,
+        winnerScore: parsedOutcome.winnerScore,
+        loserScore: parsedOutcome.loserScore,
+        durationSec: parsedOutcome.durationSec,
+        isExhibition: false,
+        td: 0,
+        rv: 0,
+        esc: 0,
+        nf: 0
+      });
+    };
+
+    if (winMatches) buildSideBout(true);
+    if (loseMatches && parsedOutcome.method !== 'BYE') buildSideBout(false);
   });
 
   const boxMap = new Map();
@@ -777,6 +784,7 @@ function parseTrackWrestlingTournamentSummary(rawText, { targetSchool = 'Gettysb
   const targetNorm = detectedTeam.toLowerCase();
   const schoolSet = new Set([detectedTeam]);
   const matchedBouts = [];
+  const seenHeadToHeadKeys = new Set();
   let currentWeight = '';
   let summaryLinesScanned = 0;
 
@@ -859,39 +867,52 @@ function parseTrackWrestlingTournamentSummary(rawText, { targetSchool = 'Gettysb
     const loseMatches = loseTeam.toLowerCase().includes(targetNorm);
     if (!winMatches && !loseMatches) continue;
 
+    // Deduplicate when TrackWrestling Team Summary lists a Gettysburg vs. Gettysburg bout under both wrestlers
+    if (winMatches && loseMatches) {
+      const h2hKey = `${weight}__${normalizePersonKey(round)}__${normalizePersonKey(winName)}__${normalizePersonKey(loseName)}__${rawOutcome.toLowerCase()}`;
+      if (seenHeadToHeadKeys.has(h2hKey)) continue;
+      seenHeadToHeadKeys.add(h2hKey);
+    }
+
     const parsedOutcome = parseTrackSummaryOutcomeParen(rawOutcome);
-    const ourName = winMatches ? winName : loseName;
-    const oppName = winMatches ? loseName : winName;
-    const oppSchool = winMatches ? loseTeam : winTeam;
-    const outcome = parsedOutcome.method === 'BYE' ? 'BYE' : winMatches ? 'W' : 'L';
 
-    const identity = resolveAthleteIdentity(ourName, allRoster);
-    const canonicalName = identity.athlete?.name || ourName;
-    const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+    const buildSummarySideBout = (isWinnerSide) => {
+      const ourName = isWinnerSide ? winName : loseName;
+      const oppName = isWinnerSide ? loseName : winName;
+      const oppSchool = isWinnerSide ? loseTeam : winTeam;
+      const outcome = parsedOutcome.method === 'BYE' ? 'BYE' : isWinnerSide ? 'W' : 'L';
 
-    matchedBouts.push({
-      csvRowIndex: i + 1,
-      weight,
-      round,
-      roundOrder: getRoundSortOrder(round),
-      athleteId,
-      wrestlerName: canonicalName,
-      rawWrestlerName: ourName,
-      identityStatus: identity.matchType,
-      opponentName: oppName,
-      opponentSchool: oppSchool,
-      result: outcome,
-      method: parsedOutcome.method,
-      scoreDetail: parsedOutcome.scoreDetail,
-      winnerScore: parsedOutcome.winnerScore,
-      loserScore: parsedOutcome.loserScore,
-      durationSec: parsedOutcome.durationSec,
-      isExhibition: false,
-      td: 0,
-      rv: 0,
-      esc: 0,
-      nf: 0
-    });
+      const identity = resolveAthleteIdentity(ourName, allRoster);
+      const canonicalName = identity.athlete?.name || ourName;
+      const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+
+      matchedBouts.push({
+        csvRowIndex: i + 1,
+        weight,
+        round,
+        roundOrder: getRoundSortOrder(round),
+        athleteId,
+        wrestlerName: canonicalName,
+        rawWrestlerName: ourName,
+        identityStatus: identity.matchType,
+        opponentName: oppName,
+        opponentSchool: oppSchool,
+        result: outcome,
+        method: parsedOutcome.method,
+        scoreDetail: parsedOutcome.scoreDetail,
+        winnerScore: parsedOutcome.winnerScore,
+        loserScore: parsedOutcome.loserScore,
+        durationSec: parsedOutcome.durationSec,
+        isExhibition: false,
+        td: 0,
+        rv: 0,
+        esc: 0,
+        nf: 0
+      });
+    };
+
+    if (winMatches) buildSummarySideBout(true);
+    if (loseMatches && parsedOutcome.method !== 'BYE') buildSummarySideBout(false);
   }
 
   if (!summaryLinesScanned) {
@@ -1377,56 +1398,53 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
     const topId = resolveAthleteIdentity(topName, allRoster);
     const botId = resolveAthleteIdentity(botName, allRoster);
 
-    let ourSide = null;
-    if (topId.athlete && !botId.athlete) ourSide = 'top';
-    else if (botId.athlete && !topId.athlete) ourSide = 'bot';
-    else {
-      const topNorm = normalizePersonKey(topName);
-      const botNorm = normalizePersonKey(botName);
-      const inEventTop = existingEventBouts.some(
-        (b) => normalizePersonKey(b.wrestlerName) === topNorm
-      );
-      const inEventBot = existingEventBouts.some(
-        (b) => normalizePersonKey(b.wrestlerName) === botNorm
-      );
-      if (inEventTop && !inEventBot) ourSide = 'top';
-      else if (inEventBot && !inEventTop) ourSide = 'bot';
-    }
+    const topNorm = normalizePersonKey(topName);
+    const botNorm = normalizePersonKey(botName);
+    const inEventTop =
+      Boolean(topId.athlete) ||
+      existingEventBouts.some((b) => normalizePersonKey(b.wrestlerName) === topNorm);
+    const inEventBot =
+      Boolean(botId.athlete) ||
+      existingEventBouts.some((b) => normalizePersonKey(b.wrestlerName) === botNorm);
 
-    if (!ourSide) return;
-
-    const ourRawName = ourSide === 'top' ? topName : botName;
-    const oppRawName = ourSide === 'top' ? botName : topName;
-    const identity = ourSide === 'top' ? topId : botId;
-    const canonicalName = identity.athlete?.name || ourRawName;
-    const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+    if (!inEventTop && !inEventBot) return;
 
     const parsedRes = parseTrackDualResultLine(resultRaw);
     const colTelemetry = extractDualColumnTelemetry(scoringLines);
     const flatTelemetry = extractScoringTelemetry(scoringLines);
 
-    // TrackWrestling tournament print sheets list winner on top (most common),
-    // but some bracket views list top/bottom bracket slot regardless of winner.
-    const defaultOutcome = ourSide === 'top' ? 'W' : 'L';
-    const sideStats = ourSide === 'top' ? colTelemetry.top : colTelemetry.bot;
-    const totalActions = sideStats.td + sideStats.rv + sideStats.esc + sideStats.nf;
+    const pushSideEntry = (side) => {
+      const isTop = side === 'top';
+      const ourRawName = isTop ? topName : botName;
+      const oppRawName = isTop ? botName : topName;
+      const identity = isTop ? topId : botId;
+      const canonicalName = identity.athlete?.name || ourRawName;
+      const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
 
-    parsedEntries.push({
-      entryIndex: bIdx,
-      weight: wh.weight,
-      athleteId,
-      wrestlerName: canonicalName,
-      rawWrestlerName: ourRawName,
-      opponentName: oppRawName,
-      result: defaultOutcome,
-      method: parsedRes.method,
-      scoreDetail: parsedRes.scoreDetail,
-      durationSec: parsedRes.durationSec,
-      td: totalActions > 0 ? sideStats.td : defaultOutcome === 'W' ? flatTelemetry.td : 0,
-      rv: totalActions > 0 ? sideStats.rv : defaultOutcome === 'W' ? flatTelemetry.rv : 0,
-      esc: totalActions > 0 ? sideStats.esc : defaultOutcome === 'W' ? flatTelemetry.esc : 0,
-      nf: totalActions > 0 ? sideStats.nf : defaultOutcome === 'W' ? flatTelemetry.nf : 0
-    });
+      const defaultOutcome = isTop ? 'W' : 'L';
+      const sideStats = isTop ? colTelemetry.top : colTelemetry.bot;
+      const totalActions = sideStats.td + sideStats.rv + sideStats.esc + sideStats.nf;
+
+      parsedEntries.push({
+        entryIndex: parsedEntries.length,
+        weight: wh.weight,
+        athleteId,
+        wrestlerName: canonicalName,
+        rawWrestlerName: ourRawName,
+        opponentName: oppRawName,
+        result: defaultOutcome,
+        method: parsedRes.method,
+        scoreDetail: parsedRes.scoreDetail,
+        durationSec: parsedRes.durationSec,
+        td: totalActions > 0 ? sideStats.td : defaultOutcome === 'W' ? flatTelemetry.td : 0,
+        rv: totalActions > 0 ? sideStats.rv : defaultOutcome === 'W' ? flatTelemetry.rv : 0,
+        esc: totalActions > 0 ? sideStats.esc : defaultOutcome === 'W' ? flatTelemetry.esc : 0,
+        nf: totalActions > 0 ? sideStats.nf : defaultOutcome === 'W' ? flatTelemetry.nf : 0
+      });
+    };
+
+    if (inEventTop) pushSideEntry('top');
+    if (inEventBot) pushSideEntry('bot');
   });
 
   // Pass 1: Strict match (weight + wrestler + W/L + opponent name)
