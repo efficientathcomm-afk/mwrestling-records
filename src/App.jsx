@@ -591,24 +591,30 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
     const loseMatches = targetNorm && loseTeam.toLowerCase().includes(targetNorm);
     if (!winMatches && !loseMatches) return;
 
+    const parsedOutcome = parseFloScoreAndTime(rawResult, rawWinType);
+    const winIdentity = winMatches ? resolveAthleteIdentity(winName, allRoster) : null;
+    const loseIdentity = loseMatches ? resolveAthleteIdentity(loseName, allRoster) : null;
+    const winCanonicalName = winIdentity?.athlete?.name || winName;
+    const loseCanonicalName = loseIdentity?.athlete?.name || loseName;
+    const winAthleteId = winIdentity?.athlete?.id || slugifyId('wrestler', winCanonicalName);
+    const loseAthleteId = loseIdentity?.athlete?.id || slugifyId('wrestler', loseCanonicalName);
+
     if (winMatches && loseMatches) {
-      const h2hKey = `${weight}__${normalizePersonKey(round)}__${normalizePersonKey(winName)}__${normalizePersonKey(loseName)}__${rawResult.toLowerCase()}_${rawWinType.toLowerCase()}`;
+      const h2hKey = `${weight}__${normalizePersonKey(round)}__${winAthleteId}__${loseAthleteId}__${parsedOutcome.scoreDetail.toLowerCase()}`;
       if (seenHeadToHeadKeys.has(h2hKey)) return;
       seenHeadToHeadKeys.add(h2hKey);
     }
 
-    const parsedOutcome = parseFloScoreAndTime(rawResult, rawWinType);
-
     const buildSideBout = (isWinnerSide) => {
       const ourName = isWinnerSide ? winName : loseName;
-      const oppName = isWinnerSide ? loseName || 'Bye' : winName;
+      const oppName = isWinnerSide ? loseCanonicalName || loseName || 'Bye' : winCanonicalName || winName;
       const oppSchool = isWinnerSide ? loseTeam : winTeam;
       const outcome =
         parsedOutcome.method === 'BYE' ? 'BYE' : isWinnerSide ? 'W' : 'L';
 
-      const identity = resolveAthleteIdentity(ourName, allRoster);
-      const canonicalName = identity.athlete?.name || ourName;
-      const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+      const identity = isWinnerSide ? winIdentity : loseIdentity;
+      const canonicalName = isWinnerSide ? winCanonicalName : loseCanonicalName;
+      const athleteId = isWinnerSide ? winAthleteId : loseAthleteId;
 
       matchedBouts.push({
         csvRowIndex: idx + headerIdx + 2,
@@ -874,24 +880,30 @@ function parseTrackWrestlingTournamentSummary(rawText, { targetSchool = 'Gettysb
     const loseMatches = loseTeam.toLowerCase().includes(targetNorm);
     if (!winMatches && !loseMatches) continue;
 
-    // Deduplicate when TrackWrestling Team Summary lists a Gettysburg vs. Gettysburg bout under both wrestlers
+    const parsedOutcome = parseTrackSummaryOutcomeParen(rawOutcome);
+    const winIdentity = winMatches ? resolveAthleteIdentity(winName, allRoster) : null;
+    const loseIdentity = loseMatches ? resolveAthleteIdentity(loseName, allRoster) : null;
+    const winCanonicalName = winIdentity?.athlete?.name || winName;
+    const loseCanonicalName = loseIdentity?.athlete?.name || loseName;
+    const winAthleteId = winIdentity?.athlete?.id || slugifyId('wrestler', winCanonicalName);
+    const loseAthleteId = loseIdentity?.athlete?.id || slugifyId('wrestler', loseCanonicalName);
+
+    // Deduplicate when TrackWrestling Team Summary lists a Gettysburg vs. Gettysburg bout under both wrestlers (including nickname variants like Jacob/Jake)
     if (winMatches && loseMatches) {
-      const h2hKey = `${weight}__${normalizePersonKey(round)}__${normalizePersonKey(winName)}__${normalizePersonKey(loseName)}__${rawOutcome.toLowerCase()}`;
+      const h2hKey = `${weight}__${normalizePersonKey(round)}__${winAthleteId}__${loseAthleteId}__${parsedOutcome.scoreDetail.toLowerCase()}`;
       if (seenHeadToHeadKeys.has(h2hKey)) continue;
       seenHeadToHeadKeys.add(h2hKey);
     }
 
-    const parsedOutcome = parseTrackSummaryOutcomeParen(rawOutcome);
-
     const buildSummarySideBout = (isWinnerSide) => {
       const ourName = isWinnerSide ? winName : loseName;
-      const oppName = isWinnerSide ? loseName : winName;
+      const oppName = isWinnerSide ? loseCanonicalName || loseName : winCanonicalName || winName;
       const oppSchool = isWinnerSide ? loseTeam : winTeam;
       const outcome = parsedOutcome.method === 'BYE' ? 'BYE' : isWinnerSide ? 'W' : 'L';
 
-      const identity = resolveAthleteIdentity(ourName, allRoster);
-      const canonicalName = identity.athlete?.name || ourName;
-      const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+      const identity = isWinnerSide ? winIdentity : loseIdentity;
+      const canonicalName = isWinnerSide ? winCanonicalName : loseCanonicalName;
+      const athleteId = isWinnerSide ? winAthleteId : loseAthleteId;
 
       matchedBouts.push({
         csvRowIndex: i + 1,
