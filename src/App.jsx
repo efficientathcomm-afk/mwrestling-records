@@ -1128,6 +1128,16 @@ function parseTrackDualResultLine(resLine) {
       durationSec: null
     };
   }
+  if (/^(SV-\d+|SV|TB-\d+|TB|UTB)\b/i.test(s)) {
+    const otCode = s.match(/^(SV-\d+|SV|TB-\d+|TB|UTB)/i)[1].toUpperCase();
+    return {
+      method: 'DEC',
+      scoreDetail: scorePart ? `DEC ${scorePart} ${otCode}` : `DEC ${otCode}`,
+      winnerScore: wPts,
+      loserScore: lPts,
+      durationSec: null
+    };
+  }
   if (/^Inj\.?\b/i.test(s)) {
     return {
       method: 'INJ',
@@ -8187,9 +8197,14 @@ function MatchIngestionSection({
     if (!dualRawText.trim()) return null;
     try {
       const trimmed = dualRawText.trim();
-      const looksLikePlainBoxScore = /(?:^|\n)\s*\*?(?:125|133|141|149|157|165|174|184|197|285)\s*[:\-–\.]?\s+\S+/.test(
-        trimmed
-      );
+      const hasTrackSheetHeaders =
+        /(?:^|\n)\s*Wrestlers\s*(?:\n|$)/i.test(trimmed) ||
+        /(?:^|\n)\s*Period 1\s*(?:\n|$)/i.test(trimmed);
+      const looksLikePlainBoxScore =
+        !hasTrackSheetHeaders &&
+        /(?:^|\n)[ \t]*\*?(?:125|133|141|149|157|165|174|184|197|285)(?:[ \t]*[:\-–\.][ \t]*|[ \t]+)\S+/.test(
+          trimmed
+        );
       if (looksLikePlainBoxScore) {
         return parsePlainTextDualBoxScore(dualRawText, {
           allRoster,
