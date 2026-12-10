@@ -1333,6 +1333,223 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
 }
 
 // ============================================================================
+// 2B-2. PLAIN-TEXT / SIDEARM DUAL BOX SCORE PARSER (NO PRINT SCORE SHEET)
+// ============================================================================
+function getDualTeamPointsForMethod(method) {
+  const m = String(method || '').toUpperCase();
+  if (['FALL', 'FOR', 'M-FOR', 'DEF', 'INJ', 'DQ'].includes(m)) return 6;
+  if (m === 'TF') return 5;
+  if (m === 'MD') return 4;
+  return 3;
+}
+
+function parsePlainTextDualBoxScore(rawText, { allRoster = [], opponentNameHint = '' }) {
+  const lines = String(rawText || '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (!lines.length) {
+    return { error: 'Pasted Dual Box Score text is empty.' };
+  }
+
+  const parsedBouts = [];
+  let totalUs = 0;
+  let totalOpp = 0;
+  let detectedOppCode = 'OPP';
+
+  const isGettysburgSide = (name, code) => {
+    const c = String(code || '').trim().toLowerCase();
+    if (c === 'gc' || c === 'gett' || c === 'gettysburg') return true;
+    if (c && c !== 'opp') return false;
+    const id = resolveAthleteIdentity(name, allRoster);
+    return id.matchType === 'exact';
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    // Strip trailing running score columns if copied from an HTML table (e.g. "\t3\t0" or "  3  0")
+    const line = lines[i].replace(/(?:\t|\s{2,})\d+\s+\d+\s*$/, '').trim();
+
+    // Match weight prefix: e.g., "125:", "125 -", "125\t", "*133:"
+    const wtMatch = line.match(/^(\*?)(125|133|141|149|157|165|174|184|197|285)\s*[:\-–\.]?\s+(.+)$/);
+    if (!wtMatch) continue;
+
+    const isExhibition = wtMatch[1] === '*';
+    const weight = wtMatch[2];
+    const rest = wtMatch[3].trim();
+
+    // Pattern A: Forfeit without explicit loser ("Noah Hinkel (GC) wins by forfeit" / "win by forfeit")
+    const forSoloMatch = rest.match(
+      /^(.+?)(?:\s*\(([^()]+)\))?\s+(?:wins?\s+by\s+forfeit|won\s+by\s+forfeit|forfeit)$/i
+    );
+    if (forSoloMatch) {
+      const wName = forSoloMatch[1].trim();
+      const wCode = (forSoloMatch[2] || '').trim();
+      const usWon = isGettysburgSide(wName, wCode);
+      const ourRaw = usWon ? wName : 'Forfeit';
+      const oppRaw = usWon ? 'Forfeit' : wName;
+      if (!usWon && wCode && wCode.toUpperCase() !== 'GC') {
+        detectedOppCode = wCode.toUpperCase();
+      }
+      const identity = resolveAthleteIdentity(ourRaw, allRoster);
+      const canonicalName = identity.athlete?.name || ourRaw;
+      const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+      const pts = isExhibition ? 0 : 6;
+      if (!isExhibition) {
+        if (usWon) totalUs += pts;
+        else totalOpp += pts;
+      }
+      parsedBouts.push({
+        boutOrder: parsedBouts.length + 1,
+        weight,
+        isExhibition,
+        round: isExhibition ? 'Extra Match (Exh.)' : 'Dual',
+        roundOrder: parsedBouts.length + 1,
+        athleteId,
+        wrestlerName: canonicalName,
+        rawWrestlerName: ourRaw,
+        identityStatus: identity.matchType,
+        opponentName: oppRaw,
+        opponentSchool: detectedOppCode,
+        result: usWon ? 'W' : 'L',
+        method: 'FOR',
+        scoreDetail: 'FOR',
+        winnerScore: null,
+        loserScore: null,
+        durationSec: null,
+        teamPtsFor: usWon ? pts : 0,
+        teamPtsAgainst: usWon ? 0 : pts,
+        td: 0,
+        rv: 0,
+        esc: 0,
+        nf: 0,
+        periodLog: []
+      });
+      continue;
+    }
+
+    // Pattern B: Standard recap line
+    // Examples:
+    //   "Noah Hinkel (GC) dec. Joe Smith (SHIP), 6-2"
+    //   "Justin Richey (GC) pinned Mike Jones (SHIP), 2:34"
+    //   "Torey Falkinburg (GC) tech. fall Kyle Von Schmidt (SHIP), 17-2 (6:20)"
+    //   "Noah Hinkel (GC) over Joe Smith (SHIP) (Dec 6-2)"
+    const verbRegex =
+      /^(.+?)(?:\s*\(([^()]+)\))?\s+(pinned|fall|tech\.?\s*fall|tf|maj\.?\s*dec\.?|major\s+decision|md|dec\.?|decision|def\.?|over|inj\.?\s*def\.?|medical\s+forfeit|m\.?\s*for\.?|forfeit|for\.?|dq)\s+(.+?)(?:\s*\(([^()]+)\))?(?:(?:\s*[,;\-–]\s*|\s+\()([^()]+)\)?)?$/i;
+    const m = rest.match(verbRegex);
+    if (!m) continue;
+
+    const winName = m[1].trim();
+    const winCode = (m[2] || '').trim();
+    const rawVerb = m[3].trim().toLowerCase();
+    const loseName = m[4].trim();
+    const loseCode = (m[5] || '').trim();
+    const tailDetail = (m[6] || '').trim();
+
+    let method = 'DEC';
+    if (rawVerb.startsWith('pin') || rawVerb === 'fall') method = 'FALL';
+    else if (rawVerb.startsWith('tech') || rawVerb === 'tf') method = 'TF';
+    else if (rawVerb.startsWith('maj') || rawVerb === 'md') method = 'MD';
+    else if (rawVerb.startsWith('inj')) method = 'INJ';
+    else if (rawVerb.startsWith('m.') || rawVerb.startsWith('medical')) method = 'M-FOR';
+    else if (rawVerb.startsWith('for')) method = 'FOR';
+    else if (rawVerb === 'dq') method = 'DQ';
+    else if (rawVerb === 'over' || rawVerb.startsWith('def')) {
+      const parsedTail = parseTrackSummaryOutcomeParen(tailDetail);
+      method = parsedTail.method;
+    }
+
+    const timeMatch = tailDetail.match(/(\d{1,2}:\d{2})/);
+    const timeStr = timeMatch ? timeMatch[1] : '';
+    const durationSec = timeStr ? parseTimeToSec(timeStr) : null;
+    const scoreMatch = tailDetail.match(/(\d+\s*-\s*\d+)/);
+    const scorePart = scoreMatch ? scoreMatch[1].replace(/\s+/g, '') : '';
+    const [wPts, lPts] = scorePart ? scorePart.split('-').map(Number) : [null, null];
+    const otMatch = tailDetail.match(/\b(SV-\d+|SV|TB-\d+|TB|UTB)\b/i);
+    const otSuffix = otMatch ? ` ${otMatch[1].toUpperCase()}` : '';
+
+    let scoreDetail = method;
+    if (method === 'FALL') scoreDetail = timeStr ? `FALL ${timeStr}` : 'FALL';
+    else if (method === 'TF') {
+      const lbl = [scorePart, timeStr].filter(Boolean).join(' ');
+      scoreDetail = lbl ? `TF ${lbl}` : 'TF';
+    } else if (method === 'MD') scoreDetail = scorePart ? `MD ${scorePart}` : 'MD';
+    else if (method === 'DEC') scoreDetail = scorePart ? `DEC ${scorePart}${otSuffix}` : `DEC${otSuffix}`;
+    else if (method === 'FOR') scoreDetail = 'FOR';
+    else if (method === 'M-FOR') scoreDetail = 'M FOR';
+    else if (method === 'INJ') scoreDetail = timeStr ? `INJ ${timeStr}` : 'INJ';
+
+    const winIsUs = isGettysburgSide(winName, winCode);
+    const loseIsUs = isGettysburgSide(loseName, loseCode);
+    const usWon = winIsUs || !loseIsUs;
+
+    const ourRaw = usWon ? winName : loseName;
+    const oppRaw = usWon ? loseName : winName;
+    const rawOppCode = usWon ? loseCode : winCode;
+    if (rawOppCode && rawOppCode.toUpperCase() !== 'GC' && rawOppCode.toUpperCase() !== 'GETT') {
+      detectedOppCode = rawOppCode.toUpperCase();
+    } else if (opponentNameHint && detectedOppCode === 'OPP') {
+      const cleanHint = opponentNameHint.replace(/^(vs\.?|at|@)\s+/i, '').trim();
+      if (cleanHint) detectedOppCode = cleanHint.slice(0, 4).toUpperCase();
+    }
+
+    const identity = resolveAthleteIdentity(ourRaw, allRoster);
+    const canonicalName = identity.athlete?.name || ourRaw;
+    const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+    const pts = isExhibition ? 0 : getDualTeamPointsForMethod(method);
+
+    if (!isExhibition) {
+      if (usWon) totalUs += pts;
+      else totalOpp += pts;
+    }
+
+    parsedBouts.push({
+      boutOrder: parsedBouts.length + 1,
+      weight,
+      isExhibition,
+      round: isExhibition ? 'Extra Match (Exh.)' : 'Dual',
+      roundOrder: parsedBouts.length + 1,
+      athleteId,
+      wrestlerName: canonicalName,
+      rawWrestlerName: ourRaw,
+      identityStatus: identity.matchType,
+      opponentName: oppRaw,
+      opponentSchool: detectedOppCode,
+      result: usWon ? 'W' : 'L',
+      method,
+      scoreDetail,
+      winnerScore: wPts,
+      loserScore: lPts,
+      durationSec,
+      teamPtsFor: usWon ? pts : 0,
+      teamPtsAgainst: usWon ? 0 : pts,
+      td: 0,
+      rv: 0,
+      esc: 0,
+      nf: 0,
+      periodLog: []
+    });
+  }
+
+  if (!parsedBouts.length) {
+    return {
+      error:
+        'Could not parse any dual bouts. Paste either a TrackWrestling Print Score Sheet OR box score lines (e.g., "125: Noah Hinkel (GC) dec. Joe Smith (OPP), 6-2").'
+    };
+  }
+
+  return {
+    bouts: parsedBouts,
+    standardCount: parsedBouts.filter((b) => !b.isExhibition).length,
+    exhibitionCount: parsedBouts.filter((b) => b.isExhibition).length,
+    teamScoreUs: totalUs,
+    teamScoreOpp: totalOpp,
+    opponentCode: detectedOppCode
+  };
+}
+
+// ============================================================================
 // 2C. TRACKWRESTLING TOURNAMENT PRINT SCORE SHEET ENRICHMENT PARSER
 // ============================================================================
 function extractDualColumnTelemetry(lines) {
@@ -7969,14 +8186,24 @@ function MatchIngestionSection({
   const parsedDualPreview = useMemo(() => {
     if (!dualRawText.trim()) return null;
     try {
+      const trimmed = dualRawText.trim();
+      const looksLikePlainBoxScore = /(?:^|\n)\s*\*?(?:125|133|141|149|157|165|174|184|197|285)\s*[:\-–\.]?\s+\S+/.test(
+        trimmed
+      );
+      if (looksLikePlainBoxScore) {
+        return parsePlainTextDualBoxScore(dualRawText, {
+          allRoster,
+          opponentNameHint: activeDual?.name || ''
+        });
+      }
       return parseTrackDualScoreSheet(dualRawText, {
         allRoster,
         gettysburgSide
       });
     } catch (err) {
-      return { error: err?.message || 'Unable to parse TrackWrestling Dual Score Sheet.' };
+      return { error: err?.message || 'Unable to parse Dual Score Sheet / Box Score.' };
     }
-  }, [dualRawText, allRoster, gettysburgSide]);
+  }, [dualRawText, allRoster, gettysburgSide, activeDual]);
 
   async function handleCommitDualSheet() {
     if (!activeDual || !parsedDualPreview || parsedDualPreview.error || !parsedDualPreview.bouts.length) {
@@ -8258,14 +8485,14 @@ function MatchIngestionSection({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Paste Print Score Sheet Text
+                  Paste Print Score Sheet or Box Score Lines
                 </label>
                 <textarea
                   rows={10}
                   value={dualRawText}
                   onChange={(e) => setDualRawText(e.target.value)}
                   placeholder={
-                    'Weight\nWrestlers\nPeriod 1\nPeriod 2\nPeriod 3\nResult\nGETT\nSHIP\n125\n...\n*133 (exhibition matches supported automatically)'
+                    'Option A — TrackWrestling Print Score Sheet\nOption B — Plain-Text Dual Box Score:\n125: Noah Hinkel (GC) dec. Joe Smith (OPP), 6-2\n133: Justin Richey (GC) pinned Mike Jones (OPP), 2:34\n*141: Exhibition Bout (GC) maj. dec. Opponent (OPP), 12-3'
                   }
                   className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-[11px] font-mono whitespace-pre overflow-x-auto"
                 />
