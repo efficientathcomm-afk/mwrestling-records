@@ -575,6 +575,7 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
 
   const targetNorm = targetSchool.trim().toLowerCase();
   const matchedBouts = [];
+  const seenHeadToHeadKeys = new Set();
 
   dataRows.forEach((r, idx) => {
     const weight = normalizeWeightValue(r[colIdx.weight]);
@@ -589,6 +590,12 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
     const winMatches = targetNorm && winTeam.toLowerCase().includes(targetNorm);
     const loseMatches = targetNorm && loseTeam.toLowerCase().includes(targetNorm);
     if (!winMatches && !loseMatches) return;
+
+    if (winMatches && loseMatches) {
+      const h2hKey = `${weight}__${normalizePersonKey(round)}__${normalizePersonKey(winName)}__${normalizePersonKey(loseName)}__${rawResult.toLowerCase()}_${rawWinType.toLowerCase()}`;
+      if (seenHeadToHeadKeys.has(h2hKey)) return;
+      seenHeadToHeadKeys.add(h2hKey);
+    }
 
     const parsedOutcome = parseFloScoreAndTime(rawResult, rawWinType);
 
