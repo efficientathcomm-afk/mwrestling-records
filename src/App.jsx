@@ -1298,7 +1298,8 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
       totalOpp += oppTeamPts;
     }
 
-    const telemetry = extractScoringTelemetry(scoringLines);
+    const colTelemetry = extractDualColumnTelemetry(scoringLines);
+    const ourTelemetry = gettIsTop ? colTelemetry.top : colTelemetry.bot;
     const periodLog = parsePeriodByPeriodSequence(scoringLines, gettIsTop);
     const identity = resolveAthleteIdentity(ourName, allRoster);
     const canonicalName = identity.athlete?.name || ourName;
@@ -1324,10 +1325,10 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
       durationSec: parsedRes.durationSec,
       teamPtsFor: wh.isExhibition ? 0 : ourTeamPts,
       teamPtsAgainst: wh.isExhibition ? 0 : oppTeamPts,
-      td: outcome === 'W' ? telemetry.td : 0,
-      rv: outcome === 'W' ? telemetry.rv : 0,
-      esc: outcome === 'W' ? telemetry.esc : 0,
-      nf: outcome === 'W' ? telemetry.nf : 0,
+      td: ourTelemetry.td,
+      rv: ourTelemetry.rv,
+      esc: ourTelemetry.esc,
+      nf: ourTelemetry.nf,
       periodLog
     });
   });
