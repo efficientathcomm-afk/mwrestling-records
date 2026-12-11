@@ -3296,66 +3296,56 @@ function FivePillarLandingPage({
   const pillars = [
     {
       id: 'master',
-      step: 'PILLAR 1 • ACTIVE',
+      step: 'PILLAR 1',
       title: 'Master Data & Schedule',
       subtitle: '8-Field Roster, Cross-Season Matching & Canonical Events',
       description:
         'Manage Name, Class, Weight, Height, Hometown, High School, Major, and Pronunciation, plus tab-separated Sheets imports and event series.',
       icon: Database,
-      status: 'Ready',
-      statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
       metric: `${seasonRoster.length} Wrestlers • ${seasonComps.length} Events`,
       actionLabel: 'Open Master Data'
     },
     {
       id: 'ingest',
-      step: 'PILLAR 2 • ACTIVE',
+      step: 'PILLAR 2',
       title: 'Match & Tournament Ingestion',
       subtitle: 'TrackWrestling Dual Print Sheet + FloWrestling CSV Parser',
       description:
         'Paste TrackWrestling Dual Print Score Sheets (including * exhibition matches) or upload FloWrestling tournament CSV exports into master_bouts.',
       icon: Upload,
-      status: 'Ready',
-      statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
       metric: `${seasonBouts.length} Bouts Ingested`,
       actionLabel: 'Open Match Ingestion'
     },
     {
       id: 'boxscores',
-      step: 'PILLAR 3 • ACTIVE',
+      step: 'PILLAR 3',
       title: 'Event Box Scores & Recaps',
       subtitle: 'Enhanced Dual & Tournament Sidearm HTML Box Scores',
       description:
         'Generate enhanced dual box scores with expandable Period 1–3 scoring logs and T&F-style tournament summary tables for gettysburgsports.com.',
       icon: ClipboardList,
-      status: 'Ready',
-      statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
       metric: `${dualStats.totalDuals} Duals • ${tourneys.length} Tourneys`,
       actionLabel: 'Open Event Box Scores'
     },
     {
       id: 'stats',
-      step: 'PILLAR 4 • ACTIVE',
+      step: 'PILLAR 4',
       title: 'Season & Career Compiler',
       subtitle: 'Team Totals, Individual Splits, Avg Win Time & Fastest Pins',
       description:
         'Compile one-step season and career statistical tables with expandable bout-by-bout logs, bonus-point rates, and fastest pin leaderboards.',
       icon: Layers,
-      status: 'Ready',
-      statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
       metric: `${seasonBouts.length} Season Bouts`,
       actionLabel: 'Open Season & Career Stats'
     },
     {
       id: 'records',
-      step: 'PILLAR 5 • ACTIVE',
+      step: 'PILLAR 5',
       title: 'Record Book & Bout History',
       subtitle: 'All-Time Leaderboards & Weight-Class Filterable History',
       description:
         'Explore career and single-season leaderboards filterable by weight class, longest win streaks, fastest pins, and complete athlete bout histories.',
       icon: BookOpen,
-      status: 'Ready',
-      statusClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
       metric: '125–285 • Career & Season',
       actionLabel: 'Open Record Book'
     }
@@ -3455,11 +3445,6 @@ function FivePillarLandingPage({
               <div className="bg-red-950 text-white px-5 py-3.5 border-b-2 border-amber-500 flex items-center justify-between">
                 <span className="text-[11px] font-extrabold tracking-wider text-amber-300">
                   {p.step}
-                </span>
-                <span
-                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${p.statusClass}`}
-                >
-                  {p.status}
                 </span>
               </div>
 
