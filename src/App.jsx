@@ -6907,6 +6907,7 @@ function MasterDataSection({
   const [mergeDuplicateId, setMergeDuplicateId] = useState('');
 
   // Schedule form state
+  const [editingCompId, setEditingCompId] = useState('');
   const [compDate, setCompDate] = useState('');
   const [compName, setCompName] = useState('');
   const [eventType, setEventType] = useState('dual');
@@ -7110,41 +7111,71 @@ function MasterDataSection({
       'Pronunciation'
     ];
     const sep = format === 'csv' ? ',' : '\t';
-    const encodeCell = (val) => {
-      const s = String(val ?? '');
-      if (format === 'csv') return `"${s.replace(/"/g, '""')}"`;
-      return s.replace(/[\t\r\n]+/g, ' ');
-    };
-
+    const enc = (v) =>
+      format === 'csv' ? `"${String(v ?? '').replace(/"/g, '""')}"` : String(v ?? '');
     const rows = [
-      headers.map(encodeCell).join(sep),
+      headers.map(enc).join(sep),
       ...filteredRoster.map((w) =>
         [
           w.name,
-          w.displayClassYear || w.classYear,
-          w.displayWeight || w.weight,
-          w.height,
-          w.hometown,
-          w.highSchool,
-          w.major,
-          w.pronunciation
+          w.displayClassYear || '',
+          w.displayWeight || '',
+          w.height || '',
+          w.hometown || '',
+          w.highSchool || '',
+          w.major || '',
+          w.pronunciation || ''
         ]
-          .map(encodeCell)
+          .map(enc)
           .join(sep)
       )
     ].join('\n');
+    downloadTextFile(
+      `gettysburg_wrestling_roster_${selectedSeason}.${format}`,
+      rows,
+      format === 'csv' ? 'text/csv;charset=utf-8;' : 'text/plain;charset=utf-8;'
+    );
+    onNotify?.(`Exported ${filteredRoster.length} wrestlers (${format.toUpperCase()}).`);
+  }
 
-    const ext = format === 'csv' ? 'csv' : format === 'tsv' ? 'tsv' : 'txt';
-    const mime = format === 'csv' ? 'text/csv;charset=utf-8;' : 'text/plain;charset=utf-8;';
-    downloadTextFile(`gettysburg_wrestling_roster_${selectedSeason}.${ext}`, rows, mime);
-    onNotify?.(`Exported ${filteredRoster.length} roster rows as .${ext.toUpperCase()}.`);
+  function loadCompIntoForm(c) {
+    setEditingCompId(c.id || '');
+    setCompDate(c.date || '');
+    setCompName(c.name || '');
+    setEventType(c.eventType || 'dual');
+    setLocationType(c.locationType || 'home');
+    setVenue(c.venue || '');
+    setStartingWeight(c.startingWeight || '125');
+    setIsConference(Boolean(c.isConference));
+    setIsPostseason(Boolean(c.isPostseason));
+    setOverrideSeriesId(c.canonicalEventId || '');
+  }
+
+  function resetCompForm() {
+    setEditingCompId('');
+    setCompDate('');
+    setCompName('');
+    setEventType('dual');
+    setLocationType('home');
+    setVenue('');
+    setStartingWeight('125');
+    setIsConference(false);
+    setIsPostseason(false);
+    setOverrideSeriesId('');
   }
 
   async function handleCompSubmit(e) {
     e.preventDefault();
     if (!compName.trim()) return;
+    const existingComp = editingCompId
+      ? seasonComps.find((c) => c.id === editingCompId) ||
+        allCompetitions.find((c) => c.id === editingCompId) ||
+        {}
+      : {};
     await onSaveComp(
       {
+        ...existingComp,
+        ...(editingCompId ? { id: editingCompId } : {}),
         seasonId: selectedSeason,
         date: compDate,
         name: compName.trim(),
@@ -7157,9 +7188,7 @@ function MasterDataSection({
       },
       overrideSeriesId || null
     );
-    setCompName('');
-    setVenue('');
-    setOverrideSeriesId('');
+    resetCompForm();
   }
 
   async function handlePrepareBulkSchedule() {
@@ -7737,9 +7766,22 @@ function MasterDataSection({
                 onSubmit={handleCompSubmit}
                 className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
               >
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                  Add Single Event ({selectedSeason})
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    {editingCompId
+                      ? `Edit Scheduled Event (${selectedSeason})`
+                      : `Add Single Event (${selectedSeason})`}
+                  </h3>
+                  {editingCompId && (
+                    <button
+                      type="button"
+                      onClick={resetCompForm}
+                      className="text-[11px] font-bold text-slate-500 hover:text-red-900 underline cursor-pointer"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Event / Opponent Name *
@@ -7874,7 +7916,7 @@ function MasterDataSection({
                   type="submit"
                   className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
                 >
-                  Add Event to {selectedSeason}
+                  {editingCompId ? 'Update Event' : `Add Event to ${selectedSeason}`}
                 </button>
               </form>
             </div>
@@ -7882,9 +7924,14 @@ function MasterDataSection({
             <div className="lg:col-span-8 space-y-6">
               {/* Season Schedule Table */}
               <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-                <h2 className="text-sm font-bold uppercase tracking-wider text-red-900 mb-4">
-                  {selectedSeason} Schedule ({seasonComps.length} Events)
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                    {selectedSeason} Schedule ({seasonComps.length} Events)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Click any row to edit date, site, or CC / Postseason flags
+                  </p>
+                </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs border-collapse">
@@ -7914,12 +7961,24 @@ function MasterDataSection({
                           );
                           const posInDay = sameDayGroup.findIndex((item) => item.id === c.id);
                           const hasSameDayPeers = sameDayGroup.length > 1;
+                          const isEditing = editingCompId === c.id;
                           return (
-                            <tr key={c.id} className="hover:bg-slate-50">
+                            <tr
+                              key={c.id}
+                              onClick={() => loadCompIntoForm(c)}
+                              className={
+                                isEditing
+                                  ? 'bg-amber-50/80 cursor-pointer'
+                                  : 'hover:bg-red-50/40 cursor-pointer'
+                              }
+                            >
                               <td className="py-2.5 px-2 text-slate-600 whitespace-nowrap">
                                 {c.date || 'TBD'}
                               </td>
-                              <td className="py-2.5 px-1.5 text-center whitespace-nowrap">
+                              <td
+                                className="py-2.5 px-1.5 text-center whitespace-nowrap"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 {hasSameDayPeers ? (
                                   <div className="inline-flex items-center gap-1 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5">
                                     <span className="text-[11px] font-extrabold text-amber-950">
@@ -7973,10 +8032,16 @@ function MasterDataSection({
                               <td className="py-2.5 px-2 text-center font-semibold text-slate-700">
                                 {c.eventType === 'dual' ? c.startingWeight : '—'}
                               </td>
-                              <td className="py-2.5 px-2 text-right">
+                              <td
+                                className="py-2.5 px-2 text-right"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <button
                                   type="button"
-                                  onClick={() => onDeleteComp(c.id)}
+                                  onClick={() => {
+                                    if (editingCompId === c.id) resetCompForm();
+                                    onDeleteComp(c.id);
+                                  }}
                                   className="inline-flex items-center gap-1 text-red-700 hover:text-red-900 font-semibold px-2 py-1 rounded hover:bg-red-50 cursor-pointer"
                                 >
                                   {renderLucideIcon(Trash2, 'h-3.5 w-3.5')}
