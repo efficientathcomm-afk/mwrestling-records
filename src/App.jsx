@@ -1353,12 +1353,49 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
     });
   });
 
+  // Check if TrackWrestling's final "Team Score:" line differs from bout sum (e.g., -1 unsportsmanlike conduct)
+  let deductionUs = 0;
+  let deductionOpp = 0;
+  let deductionNote = '';
+  const teamScoreIdx = rawLines.findIndex((l) => /^team score\s*:?$/i.test(l.trim()));
+  if (teamScoreIdx !== -1) {
+    const trailingNums = rawLines
+      .slice(teamScoreIdx + 1)
+      .map((l) => l.trim())
+      .filter((t) => /^-?\d+$/.test(t))
+      .map(Number);
+    if (trailingNums.length >= 2) {
+      const sheetTopFinal = trailingNums[0];
+      const sheetBotFinal = trailingNums[1];
+      const sheetUsFinal = gettIsTop ? sheetTopFinal : sheetBotFinal;
+      const sheetOppFinal = gettIsTop ? sheetBotFinal : sheetTopFinal;
+      if (sheetUsFinal < totalUs) {
+        deductionUs = totalUs - sheetUsFinal;
+        totalUs = sheetUsFinal;
+      }
+      if (sheetOppFinal < totalOpp) {
+        deductionOpp = totalOpp - sheetOppFinal;
+        totalOpp = sheetOppFinal;
+      }
+      if (deductionUs > 0 || deductionOpp > 0) {
+        const noteLine = rawLines
+          .slice(teamScoreIdx + 1)
+          .map((l) => l.trim())
+          .find((t) => t && !/^-?\d+$/.test(t));
+        deductionNote = noteLine || 'Unsportsmanlike conduct';
+      }
+    }
+  }
+
   return {
     bouts: parsedBouts,
     standardCount: parsedBouts.filter((b) => !b.isExhibition).length,
     exhibitionCount: parsedBouts.filter((b) => b.isExhibition).length,
     teamScoreUs: totalUs,
     teamScoreOpp: totalOpp,
+    teamDeductionUs: deductionUs,
+    teamDeductionOpp: deductionOpp,
+    teamDeductionNote: deductionNote,
     opponentCode: gettIsTop ? botTeamCode : topTeamCode
   };
 }
@@ -1576,6 +1613,9 @@ function parsePlainTextDualBoxScore(rawText, { allRoster = [], opponentNameHint 
     exhibitionCount: parsedBouts.filter((b) => b.isExhibition).length,
     teamScoreUs: totalUs,
     teamScoreOpp: totalOpp,
+    teamDeductionUs: 0,
+    teamDeductionOpp: 0,
+    teamDeductionNote: '',
     opponentCode: detectedOppCode
   };
 }
@@ -2625,7 +2665,15 @@ export default function App() {
   }
 
   // --- Phase 2B: Save TrackWrestling Dual Print Score Sheet Bouts ---
-  async function saveTrackDualBouts({ competition, parsedBouts, teamScoreUs, teamScoreOpp }) {
+  async function saveTrackDualBouts({
+    competition,
+    parsedBouts,
+    teamScoreUs,
+    teamScoreOpp,
+    teamDeductionUs = 0,
+    teamDeductionOpp = 0,
+    teamDeductionNote = ''
+  }) {
     const priorForDual = bouts.filter((b) => b.competitionId === competition.id);
     const batch = writeBatch(db);
 
@@ -2677,6 +2725,9 @@ export default function App() {
       ...competition,
       teamScoreUs,
       teamScoreOpp,
+      teamDeductionUs: Number(teamDeductionUs) || 0,
+      teamDeductionOpp: Number(teamDeductionOpp) || 0,
+      teamDeductionNote: String(teamDeductionNote || '').trim(),
       trackDualImported: true,
       boutCount: createdBouts.length
     };
@@ -3433,9 +3484,12 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
 
   const oppName = comp.name.replace(/^(vs\.?|at|@)\s+/i, '').trim() || 'Opponent';
   const oppCode = (brandCfg.oppCode || 'OPP').trim().toUpperCase() || 'OPP';
-  const usScore = comp.teamScoreUs ?? varsity.reduce((acc, b) => acc + (b.teamPtsFor || 0), 0);
-  const oppScore =
-    comp.teamScoreOpp ?? varsity.reduce((acc, b) => acc + (b.teamPtsAgainst || 0), 0);
+  const dedUs = Number(comp.teamDeductionUs || 0);
+  const dedOpp = Number(comp.teamDeductionOpp || 0);
+  const rawBoutUs = varsity.reduce((acc, b) => acc + (b.teamPtsFor || 0), 0);
+  const rawBoutOpp = varsity.reduce((acc, b) => acc + (b.teamPtsAgainst || 0), 0);
+  const usScore = comp.teamScoreUs ?? Math.max(0, rawBoutUs - dedUs);
+  const oppScore = comp.teamScoreOpp ?? Math.max(0, rawBoutOpp - dedOpp);
 
   // Away team on left, Home team on right (home/neutral puts Gettysburg on right)
   const gettIsHome = comp.locationType !== 'away';
@@ -3744,6 +3798,22 @@ ${exhibition
 ${varsityRowsHtml}
     </tbody>
   </table>
+  ${
+    dedUs > 0 || dedOpp > 0
+      ? `<div style="margin-top:6px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:4px;font-size:12px;font-weight:700;color:#991b1b;">* ${[
+          dedUs > 0
+            ? `Gettysburg deducted ${dedUs} team point${dedUs === 1 ? '' : 's'}`
+            : '',
+          dedOpp > 0
+            ? `${escapeHtml(oppName)} deducted ${dedOpp} team point${dedOpp === 1 ? '' : 's'}`
+            : ''
+        ]
+          .filter(Boolean)
+          .join('; ')}${
+          comp.teamDeductionNote ? ` (${escapeHtml(comp.teamDeductionNote)})` : ''
+        }</div>`
+      : ''
+  }
 ${exhSectionHtml}
 </div>`;
 }
@@ -3822,9 +3892,11 @@ function EventBoxScoresSection({
         return { ...b, runUs, runOpp };
       });
     const exhibition = ordered.filter((b) => b.isExhibition);
-    const usTotal = activeComp.teamScoreUs ?? runUs;
-    const oppTotal = activeComp.teamScoreOpp ?? runOpp;
-    return { varsity, exhibition, usTotal, oppTotal };
+    const dedUs = Number(activeComp.teamDeductionUs || 0);
+    const dedOpp = Number(activeComp.teamDeductionOpp || 0);
+    const usTotal = activeComp.teamScoreUs ?? Math.max(0, runUs - dedUs);
+    const oppTotal = activeComp.teamScoreOpp ?? Math.max(0, runOpp - dedOpp);
+    return { varsity, exhibition, usTotal, oppTotal, dedUs, dedOpp };
   }, [activeComp, eventBouts]);
 
   const tournamentGrouped = useMemo(() => {
@@ -4379,6 +4451,26 @@ function EventBoxScoresSection({
                     })}
                   </tbody>
                 </table>
+                {(dualData.dedUs > 0 || dualData.dedOpp > 0) && (
+                  <div className="bg-rose-50 border-t border-rose-200 px-4 py-2 text-xs font-bold text-rose-900">
+                    *{' '}
+                    {[
+                      dualData.dedUs > 0
+                        ? `Gettysburg deducted ${dualData.dedUs} team point${
+                            dualData.dedUs === 1 ? '' : 's'
+                          }`
+                        : '',
+                      dualData.dedOpp > 0
+                        ? `${cleanOppName} deducted ${dualData.dedOpp} team point${
+                            dualData.dedOpp === 1 ? '' : 's'
+                          }`
+                        : ''
+                    ]
+                      .filter(Boolean)
+                      .join('; ')}
+                    {activeComp.teamDeductionNote ? ` (${activeComp.teamDeductionNote})` : ''}
+                  </div>
+                )}
               </div>
 
               {/* EXTRA / EXHIBITION MATCHES AT END */}
@@ -8304,6 +8396,9 @@ function MatchIngestionSection({
   const [selectedDualId, setSelectedDualId] = useState('');
   const [dualRawText, setDualRawText] = useState('');
   const [gettysburgSide, setGettysburgSide] = useState('auto');
+  const [manualDedUs, setManualDedUs] = useState(0);
+  const [manualDedOpp, setManualDedOpp] = useState(0);
+  const [manualDedNote, setManualDedNote] = useState('Unsportsmanlike conduct');
   const [savingDual, setSavingDual] = useState(false);
 
   const activeDual = useMemo(
@@ -8338,6 +8433,32 @@ function MatchIngestionSection({
     }
   }, [dualRawText, allRoster, gettysburgSide, activeDual]);
 
+  useEffect(() => {
+    if (parsedDualPreview && !parsedDualPreview.error) {
+      setManualDedUs(parsedDualPreview.teamDeductionUs || 0);
+      setManualDedOpp(parsedDualPreview.teamDeductionOpp || 0);
+      if (parsedDualPreview.teamDeductionNote) {
+        setManualDedNote(parsedDualPreview.teamDeductionNote);
+      }
+    }
+  }, [parsedDualPreview]);
+
+  const effectiveTeamScoreUs = useMemo(() => {
+    if (!parsedDualPreview || parsedDualPreview.error) return 0;
+    const rawBoutSum = parsedDualPreview.bouts
+      .filter((b) => !b.isExhibition)
+      .reduce((acc, b) => acc + Number(b.teamPtsFor || 0), 0);
+    return Math.max(0, rawBoutSum - (Number(manualDedUs) || 0));
+  }, [parsedDualPreview, manualDedUs]);
+
+  const effectiveTeamScoreOpp = useMemo(() => {
+    if (!parsedDualPreview || parsedDualPreview.error) return 0;
+    const rawBoutSum = parsedDualPreview.bouts
+      .filter((b) => !b.isExhibition)
+      .reduce((acc, b) => acc + Number(b.teamPtsAgainst || 0), 0);
+    return Math.max(0, rawBoutSum - (Number(manualDedOpp) || 0));
+  }, [parsedDualPreview, manualDedOpp]);
+
   async function handleCommitDualSheet() {
     if (!activeDual || !parsedDualPreview || parsedDualPreview.error || !parsedDualPreview.bouts.length) {
       return;
@@ -8347,8 +8468,14 @@ function MatchIngestionSection({
       await onSaveTrackDual({
         competition: activeDual,
         parsedBouts: parsedDualPreview.bouts,
-        teamScoreUs: parsedDualPreview.teamScoreUs,
-        teamScoreOpp: parsedDualPreview.teamScoreOpp
+        teamScoreUs: effectiveTeamScoreUs,
+        teamScoreOpp: effectiveTeamScoreOpp,
+        teamDeductionUs: Number(manualDedUs) || 0,
+        teamDeductionOpp: Number(manualDedOpp) || 0,
+        teamDeductionNote:
+          (Number(manualDedUs) || 0) > 0 || (Number(manualDedOpp) || 0) > 0
+            ? manualDedNote
+            : ''
       });
     } finally {
       setSavingDual(false);
@@ -8637,6 +8764,56 @@ function MatchIngestionSection({
                 </div>
               )}
 
+              {parsedDualPreview && !parsedDualPreview.error && (
+                <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2 text-xs">
+                  <div className="font-bold text-slate-800">
+                    Team Point Deductions (Unsportsmanlike / Bench)
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                        GC Deducted Pts
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10}
+                        value={manualDedUs}
+                        onChange={(e) => setManualDedUs(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                        {parsedDualPreview.opponentCode || 'OPP'} Deducted Pts
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10}
+                        value={manualDedOpp}
+                        onChange={(e) => setManualDedOpp(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs font-bold"
+                      />
+                    </div>
+                  </div>
+                  {(manualDedUs > 0 || manualDedOpp > 0) && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                        Deduction Reason
+                      </label>
+                      <input
+                        type="text"
+                        value={manualDedNote}
+                        onChange={(e) => setManualDedNote(e.target.value)}
+                        placeholder="e.g., Unsportsmanlike conduct"
+                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={
@@ -8650,9 +8827,7 @@ function MatchIngestionSection({
               >
                 {savingDual
                   ? 'Saving Dual Bouts...'
-                  : `Save ${parsedDualPreview?.bouts?.length || 0} Bouts (${
-                      parsedDualPreview?.teamScoreUs ?? 0
-                    }-${parsedDualPreview?.teamScoreOpp ?? 0}) to Firestore`}
+                  : `Save ${parsedDualPreview?.bouts?.length || 0} Bouts (${effectiveTeamScoreUs}-${effectiveTeamScoreOpp}) to Firestore`}
               </button>
             </div>
 
@@ -8674,9 +8849,15 @@ function MatchIngestionSection({
                         Dual Team Score
                       </div>
                       <div className="text-base font-black">
-                        GETT {parsedDualPreview.teamScoreUs} &ndash;{' '}
-                        {parsedDualPreview.opponentCode} {parsedDualPreview.teamScoreOpp}
+                        GETT {effectiveTeamScoreUs} &ndash;{' '}
+                        {parsedDualPreview.opponentCode} {effectiveTeamScoreOpp}
                       </div>
+                      {(manualDedUs > 0 || manualDedOpp > 0) && (
+                        <div className="text-[10px] text-amber-200">
+                          Includes -{manualDedUs} GC / -{manualDedOpp}{' '}
+                          {parsedDualPreview.opponentCode} ({manualDedNote})
+                        </div>
+                      )}
                     </div>
                   </div>
 
