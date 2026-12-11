@@ -333,6 +333,26 @@ function getPlaceBadgeClass(placeStr) {
   return 'bg-sky-100 text-sky-900 border border-sky-300';
 }
 
+function compareEventsChronological(a, b) {
+  const dateCmp = String(a?.date || '9999-99-99').localeCompare(String(b?.date || '9999-99-99'));
+  if (dateCmp !== 0) return dateCmp;
+  const orderA = a?.eventOrder != null ? Number(a.eventOrder) : 999;
+  const orderB = b?.eventOrder != null ? Number(b.eventOrder) : 999;
+  if (orderA !== orderB) return orderA - orderB;
+  return String(a?.name || '').localeCompare(String(b?.name || ''));
+}
+
+function compareBoutsChronological(a, b) {
+  const dateCmp = String(a?.date || '9999-99-99').localeCompare(String(b?.date || '9999-99-99'));
+  if (dateCmp !== 0) return dateCmp;
+  const evOrderA = a?.eventOrder != null ? Number(a.eventOrder) : 999;
+  const evOrderB = b?.eventOrder != null ? Number(b.eventOrder) : 999;
+  if (evOrderA !== evOrderB) return evOrderA - evOrderB;
+  const boutCmp = (Number(a?.boutOrder) || 0) - (Number(b?.boutOrder) || 0);
+  if (boutCmp !== 0) return boutCmp;
+  return (Number(a?.roundOrder) || 0) - (Number(b?.roundOrder) || 0);
+}
+
 // ============================================================================
 // 2. CSV & SCORE SHEET PARSERS (FLO CSV + TRACKWRESTLING DUAL PRINT SHEET)
 // ============================================================================
@@ -1838,7 +1858,7 @@ export default function App() {
       const loadedRoster = rosterSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       const loadedComps = compSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+        .sort(compareEventsChronological);
       const loadedEvents = eventsSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
@@ -1910,7 +1930,7 @@ export default function App() {
   const seasonComps = useMemo(() => {
     return competitions
       .filter((c) => c.seasonId === selectedSeason)
-      .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+      .sort(compareEventsChronological);
   }, [competitions, selectedSeason]);
 
   const seasonBouts = useMemo(
@@ -2180,15 +2200,26 @@ export default function App() {
       overrideSeriesId
     });
     const id = comp.id || slugifyId('comp', `${comp.seasonId}_${comp.date}_${comp.name}`);
+    const sameDayExisting = competitions.filter(
+      (c) =>
+        c.seasonId === (comp.seasonId || selectedSeason) &&
+        (c.date || '') === (comp.date || '') &&
+        c.id !== id
+    );
+    const defaultOrder =
+      comp.eventOrder != null
+        ? Number(comp.eventOrder)
+        : sameDayExisting.reduce((max, c) => Math.max(max, Number(c.eventOrder) || 0), 0) + 1;
     const payload = {
       ...comp,
       id,
       seasonId: comp.seasonId || selectedSeason,
+      eventOrder: defaultOrder,
       canonicalEventId: series.id,
       canonicalEventTitle: series.title
     };
-    const next = [...competitions.filter((c) => c.id !== id), payload].sort((a, b) =>
-      (a.date || '').localeCompare(b.date || '')
+    const next = [...competitions.filter((c) => c.id !== id), payload].sort(
+      compareEventsChronological
     );
     setCompetitions(next);
     localStorage.setItem(LS_KEYS.comps, JSON.stringify(next));
@@ -2202,10 +2233,68 @@ export default function App() {
     }
   }
 
+  async function reorderSameDayCompetition(compId, direction) {
+    const target = competitions.find((c) => c.id === compId);
+    if (!target) return;
+    const sameDayList = competitions
+      .filter(
+        (c) => c.seasonId === target.seasonId && (c.date || '') === (target.date || '')
+      )
+      .sort(compareEventsChronological);
+    const idx = sameDayList.findIndex((c) => c.id === compId);
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= sameDayList.length) return;
+
+    const reordered = [...sameDayList];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(swapIdx, 0, moved);
+
+    const updatedMap = new Map();
+    const batch = writeBatch(db);
+    reordered.forEach((item, i) => {
+      const nextItem = { ...item, eventOrder: i + 1 };
+      updatedMap.set(item.id, nextItem);
+      batch.set(doc(db, COMP_COLLECTION, item.id), { eventOrder: i + 1 }, { merge: true });
+    });
+
+    const nextComps = competitions
+      .map((c) => updatedMap.get(c.id) || c)
+      .sort(compareEventsChronological);
+    const nextBouts = bouts.map((b) =>
+      updatedMap.has(b.competitionId)
+        ? { ...b, eventOrder: updatedMap.get(b.competitionId).eventOrder }
+        : b
+    );
+    bouts.forEach((b) => {
+      if (updatedMap.has(b.competitionId)) {
+        batch.set(
+          doc(db, BOUTS_COLLECTION, b.id),
+          { eventOrder: updatedMap.get(b.competitionId).eventOrder },
+          { merge: true }
+        );
+      }
+    });
+
+    setCompetitions(nextComps);
+    setBouts(nextBouts);
+    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+
+    try {
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(`Updated same-day event order for ${target.date || 'TBD'}.`);
+    } catch (err) {
+      console.error('[mwrest] Reorder same-day event error:', err);
+      setCloudStatus('error');
+    }
+  }
+
   async function commitBulkScheduleRows(rowsToCommit) {
     if (!rowsToCommit.length) return;
     const seriesMap = new Map(eventSeries.map((s) => [s.id, s]));
     const compMap = new Map(competitions.map((c) => [c.id, c]));
+    const dayCounters = new Map();
     const batch = writeBatch(db);
 
     for (let idx = 0; idx < rowsToCommit.length; idx++) {
@@ -2271,11 +2360,15 @@ export default function App() {
       const rawSlug = slugifyId('comp', `${selectedSeason}_${row.date || 'tbd'}_${row.name}`);
       const compId = rawSlug !== 'comp_' ? rawSlug : `comp_${selectedSeason}_${Date.now()}_${idx}`;
       const prevComp = compMap.get(compId) || {};
+      const dateKey = row.date || prevComp.date || 'tbd';
+      const nextDayOrder = (dayCounters.get(dateKey) || 0) + 1;
+      dayCounters.set(dateKey, nextDayOrder);
       const updatedComp = {
         ...prevComp,
         id: compId,
         seasonId: selectedSeason,
         date: row.date || prevComp.date || '',
+        eventOrder: prevComp.eventOrder != null ? prevComp.eventOrder : nextDayOrder,
         name: row.name,
         eventType: row.eventType,
         locationType: row.locationType,
@@ -2293,9 +2386,7 @@ export default function App() {
     const nextSeries = Array.from(seriesMap.values()).sort((a, b) =>
       String(a.title || '').localeCompare(String(b.title || ''))
     );
-    const nextComps = Array.from(compMap.values()).sort((a, b) =>
-      (a.date || '').localeCompare(b.date || '')
-    );
+    const nextComps = Array.from(compMap.values()).sort(compareEventsChronological);
 
     setEventSeries(nextSeries);
     setCompetitions(nextComps);
@@ -2418,6 +2509,7 @@ export default function App() {
         canonicalEventId: competition.canonicalEventId || '',
         canonicalEventTitle: competition.canonicalEventTitle || competition.name,
         date: competition.date || '',
+        eventOrder: competition.eventOrder != null ? Number(competition.eventOrder) : 999,
         eventType: 'tournament',
         source: 'flo_csv',
         weight: b.weight,
@@ -2461,7 +2553,7 @@ export default function App() {
       ...createdBouts
     ];
     const nextComps = [...competitions.filter((c) => c.id !== competition.id), updatedComp].sort(
-      (a, b) => (a.date || '').localeCompare(b.date || '')
+      compareEventsChronological
     );
 
     setBouts(nextBouts);
@@ -2551,6 +2643,7 @@ export default function App() {
         canonicalEventId: competition.canonicalEventId || '',
         canonicalEventTitle: competition.canonicalEventTitle || competition.name,
         date: competition.date || '',
+        eventOrder: competition.eventOrder != null ? Number(competition.eventOrder) : 999,
         eventType: 'dual',
         source: 'track_dual',
         boutOrder: b.boutOrder,
@@ -2594,7 +2687,7 @@ export default function App() {
       ...createdBouts
     ];
     const nextComps = [...competitions.filter((c) => c.id !== competition.id), updatedComp].sort(
-      (a, b) => (a.date || '').localeCompare(b.date || '')
+      compareEventsChronological
     );
 
     setBouts(nextBouts);
@@ -2892,6 +2985,7 @@ export default function App() {
             onMergeAthletes={mergeDuplicateAthletes}
             onDeleteWrestler={deleteRosterItem}
             onSaveComp={persistCompetitionItem}
+            onReorderComp={reorderSameDayCompetition}
             onCommitBulkSchedule={commitBulkScheduleRows}
             onMergeSeries={mergeCanonicalSeries}
             onDeleteComp={deleteCompetitionItem}
@@ -4741,12 +4835,7 @@ function SeasonCareerCompilerSection({
             : null;
         const weightsSorted = Array.from(rec.weightsSet).sort((a, b) => Number(a) - Number(b));
 
-        rec.bouts.sort(
-          (a, b) =>
-            (a.date || '').localeCompare(b.date || '') ||
-            (a.boutOrder || 0) - (b.boutOrder || 0) ||
-            (a.roundOrder || 0) - (b.roundOrder || 0)
-        );
+        rec.bouts.sort(compareBoutsChronological);
 
         return {
           ...rec,
@@ -4841,7 +4930,7 @@ function SeasonCareerCompilerSection({
     const relevantComps = allCompetitions
       .filter((c) => (scopeMode === 'season' ? c.seasonId === selectedSeason : true))
       .filter((c) => (eventTypeFilter === 'ALL' ? true : c.eventType === eventTypeFilter))
-      .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+      .sort(compareEventsChronological);
 
     let dualW = 0;
     let dualL = 0;
@@ -5730,12 +5819,7 @@ function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
     }
 
     const list = Array.from(groups.values()).map((g) => {
-      g.bouts.sort(
-        (a, b) =>
-          (a.date || '').localeCompare(b.date || '') ||
-          (a.boutOrder || 0) - (b.boutOrder || 0) ||
-          (a.roundOrder || 0) - (b.roundOrder || 0)
-      );
+      g.bouts.sort(compareBoutsChronological);
       const total = g.wins + g.losses;
       const winPct = total > 0 ? (g.wins / total) * 100 : 0;
       const bonusWins = g.falls + g.tf + g.md;
@@ -5862,12 +5946,7 @@ function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
         const id = b.athleteId || slugifyId('wrestler', b.wrestlerName);
         return id === activeAthleteId;
       })
-      .sort(
-        (a, b) =>
-          (a.date || '').localeCompare(b.date || '') ||
-          (a.boutOrder || 0) - (b.boutOrder || 0) ||
-          (a.roundOrder || 0) - (b.roundOrder || 0)
-      );
+      .sort(compareBoutsChronological);
 
     const bySeason = new Map();
     let wins = 0;
@@ -6509,6 +6588,7 @@ function MasterDataSection({
   onMergeAthletes,
   onDeleteWrestler,
   onSaveComp,
+  onReorderComp,
   onCommitBulkSchedule,
   onMergeSeries,
   onDeleteComp,
@@ -7526,6 +7606,7 @@ function MasterDataSection({
                     <thead>
                       <tr className="border-b border-slate-200 uppercase text-slate-500">
                         <th className="py-2 px-2 text-left">Date</th>
+                        <th className="py-2 px-1.5 text-center">Order</th>
                         <th className="py-2 px-3 text-left">Event / Opponent</th>
                         <th className="py-2 px-3 text-left">Canonical Series</th>
                         <th className="py-2 px-2 text-center">Type</th>
@@ -7537,52 +7618,88 @@ function MasterDataSection({
                     <tbody className="divide-y divide-slate-100">
                       {seasonComps.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="py-6 text-center text-slate-500">
+                          <td colSpan={8} className="py-6 text-center text-slate-500">
                             No scheduled events for {selectedSeason} yet.
                           </td>
                         </tr>
                       ) : (
-                        seasonComps.map((c) => (
-                          <tr key={c.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-2 text-slate-600 whitespace-nowrap">
-                              {c.date || 'TBD'}
-                            </td>
-                            <td className="py-2.5 px-3 font-bold text-slate-900">
-                              {c.name}
-                              {c.isConference && (
-                                <span className="ml-2 text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
-                                  CC
-                                </span>
-                              )}
-                              {c.isPostseason && (
-                                <span className="ml-1.5 text-[10px] font-bold bg-red-100 text-red-900 px-1.5 py-0.5 rounded">
-                                  POST
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-slate-600">
-                              {c.canonicalEventTitle || '—'}
-                            </td>
-                            <td className="py-2.5 px-2 text-center text-slate-600">
-                              {c.eventType === 'dual' ? 'Dual' : 'Tourney'}
-                            </td>
-                            <td className="py-2.5 px-2 text-center uppercase text-slate-600">
-                              {c.locationType}
-                            </td>
-                            <td className="py-2.5 px-2 text-center font-semibold text-slate-700">
-                              {c.eventType === 'dual' ? c.startingWeight : '—'}
-                            </td>
-                            <td className="py-2.5 px-2 text-right">
-                              <button
-                                type="button"
-                                onClick={() => onDeleteComp(c.id)}
-                                className="inline-flex items-center gap-1 text-red-700 hover:text-red-900 font-semibold px-2 py-1 rounded hover:bg-red-50 cursor-pointer"
-                              >
-                                {renderLucideIcon(Trash2, 'h-3.5 w-3.5')}
-                              </button>
-                            </td>
-                          </tr>
-                        ))
+                        seasonComps.map((c) => {
+                          const sameDayGroup = seasonComps.filter(
+                            (item) => (item.date || '') === (c.date || '')
+                          );
+                          const posInDay = sameDayGroup.findIndex((item) => item.id === c.id);
+                          const hasSameDayPeers = sameDayGroup.length > 1;
+                          return (
+                            <tr key={c.id} className="hover:bg-slate-50">
+                              <td className="py-2.5 px-2 text-slate-600 whitespace-nowrap">
+                                {c.date || 'TBD'}
+                              </td>
+                              <td className="py-2.5 px-1.5 text-center whitespace-nowrap">
+                                {hasSameDayPeers ? (
+                                  <div className="inline-flex items-center gap-1 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5">
+                                    <span className="text-[11px] font-extrabold text-amber-950">
+                                      #{posInDay + 1}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={posInDay === 0}
+                                      onClick={() => onReorderComp?.(c.id, 'up')}
+                                      title="Move earlier on this date"
+                                      className="text-slate-700 hover:text-red-900 disabled:opacity-30 font-bold px-0.5 cursor-pointer"
+                                    >
+                                      ↑
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={posInDay === sameDayGroup.length - 1}
+                                      onClick={() => onReorderComp?.(c.id, 'down')}
+                                      title="Move later on this date"
+                                      className="text-slate-700 hover:text-red-900 disabled:opacity-30 font-bold px-0.5 cursor-pointer"
+                                    >
+                                      ↓
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 font-bold text-slate-900">
+                                {c.name}
+                                {c.isConference && (
+                                  <span className="ml-2 text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
+                                    CC
+                                  </span>
+                                )}
+                                {c.isPostseason && (
+                                  <span className="ml-1.5 text-[10px] font-bold bg-red-100 text-red-900 px-1.5 py-0.5 rounded">
+                                    POST
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-600">
+                                {c.canonicalEventTitle || '—'}
+                              </td>
+                              <td className="py-2.5 px-2 text-center text-slate-600">
+                                {c.eventType === 'dual' ? 'Dual' : 'Tourney'}
+                              </td>
+                              <td className="py-2.5 px-2 text-center uppercase text-slate-600">
+                                {c.locationType}
+                              </td>
+                              <td className="py-2.5 px-2 text-center font-semibold text-slate-700">
+                                {c.eventType === 'dual' ? c.startingWeight : '—'}
+                              </td>
+                              <td className="py-2.5 px-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteComp(c.id)}
+                                  className="inline-flex items-center gap-1 text-red-700 hover:text-red-900 font-semibold px-2 py-1 rounded hover:bg-red-50 cursor-pointer"
+                                >
+                                  {renderLucideIcon(Trash2, 'h-3.5 w-3.5')}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
