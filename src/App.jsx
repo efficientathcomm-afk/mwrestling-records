@@ -3249,6 +3249,7 @@ export default function App() {
           <RecordBookSection
             seasons={seasons}
             allRoster={roster}
+            allCompetitions={competitions}
             allBouts={bouts}
             onNotify={setStatusBanner}
           />
@@ -4921,7 +4922,7 @@ function SeasonCareerCompilerSection({
   const [scopeMode, setScopeMode] = useState('season'); // 'season' | 'career'
   const [activeTab, setActiveTab] = useState('individuals'); // 'individuals' | 'team'
   const [weightFilter, setWeightFilter] = useState('ALL');
-  const [eventTypeFilter, setEventTypeFilter] = useState('ALL'); // 'ALL' | 'dual' | 'tournament'
+  const [eventTypeFilter, setEventTypeFilter] = useState('ALL'); // 'ALL' | 'dual' | 'tournament' | 'conference' | 'postseason'
   const [includeExhibitions, setIncludeExhibitions] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('wins');
@@ -4929,16 +4930,33 @@ function SeasonCareerCompilerSection({
   const [expandedAthleteIds, setExpandedAthleteIds] = useState({});
   const [showHtmlModal, setShowHtmlModal] = useState(false);
 
+  const compLookup = useMemo(() => {
+    const map = new Map();
+    for (const c of allCompetitions) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [allCompetitions]);
+
   const scopedBouts = useMemo(() => {
     return allBouts.filter((b) => {
       if (String(b.method || '').toUpperCase() === 'BYE' || b.result === 'BYE') return false;
       if (scopeMode === 'season' && b.seasonId !== selectedSeason) return false;
       if (weightFilter !== 'ALL' && String(b.weight) !== String(weightFilter)) return false;
-      if (eventTypeFilter !== 'ALL' && b.eventType !== eventTypeFilter) return false;
+      if (eventTypeFilter === 'dual' && b.eventType !== 'dual') return false;
+      if (eventTypeFilter === 'tournament' && b.eventType !== 'tournament') return false;
+      if (eventTypeFilter === 'conference') {
+        const comp = compLookup.get(b.competitionId);
+        if (!comp?.isConference) return false;
+      }
+      if (eventTypeFilter === 'postseason') {
+        const comp = compLookup.get(b.competitionId);
+        if (!comp?.isPostseason) return false;
+      }
       if (!includeExhibitions && b.isExhibition) return false;
       return true;
     });
-  }, [allBouts, scopeMode, selectedSeason, weightFilter, eventTypeFilter, includeExhibitions]);
+  }, [allBouts, compLookup, scopeMode, selectedSeason, weightFilter, eventTypeFilter, includeExhibitions]);
 
   const rosterLookup = useMemo(() => {
     const map = new Map();
@@ -5142,7 +5160,13 @@ function SeasonCareerCompilerSection({
 
     const relevantComps = allCompetitions
       .filter((c) => (scopeMode === 'season' ? c.seasonId === selectedSeason : true))
-      .filter((c) => (eventTypeFilter === 'ALL' ? true : c.eventType === eventTypeFilter))
+      .filter((c) => {
+        if (eventTypeFilter === 'dual') return c.eventType === 'dual';
+        if (eventTypeFilter === 'tournament') return c.eventType === 'tournament';
+        if (eventTypeFilter === 'conference') return Boolean(c.isConference);
+        if (eventTypeFilter === 'postseason') return Boolean(c.isPostseason);
+        return true;
+      })
       .sort(compareEventsChronological);
 
     let dualW = 0;
@@ -5387,6 +5411,8 @@ function SeasonCareerCompilerSection({
                 <option value="ALL">Duals + Tournaments</option>
                 <option value="dual">Duals Only</option>
                 <option value="tournament">Tournaments Only</option>
+                <option value="conference">Conference Only</option>
+                <option value="postseason">Postseason Only</option>
               </select>
             </div>
 
@@ -5933,12 +5959,12 @@ function buildRecordLeaderboardSidearmHtml(title, subtitle, entries) {
   )})</span></th>
     </tr>
     <tr style="background:#1e293b;color:#f8fafc;font-size:11px;text-transform:uppercase;">
-      <th style="padding:6px 10px;text-align:center;">Rank</th>
-      <th style="padding:6px 10px;text-align:left;">Wrestler</th>
-      <th style="padding:6px 10px;text-align:center;">Season(s)</th>
-      <th style="padding:6px 10px;text-align:center;">Wt</th>
-      <th style="padding:6px 10px;text-align:center;">Record</th>
-      <th style="padding:6px 10px;text-align:right;">Mark</th>
+      <th style="padding:7px 10px;text-align:center;width:52px;">Rank</th>
+      <th style="padding:7px 10px;text-align:left;">Wrestler</th>
+      <th style="padding:7px 10px;text-align:center;">Season(s)</th>
+      <th style="padding:7px 10px;text-align:center;">Weight(s)</th>
+      <th style="padding:7px 10px;text-align:center;">Record</th>
+      <th style="padding:7px 10px;text-align:right;">Total</th>
     </tr>
   </thead>
   <tbody>
@@ -5947,10 +5973,11 @@ ${rowsHtml}
 </table>`;
 }
 
-function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
+function RecordBookSection({ seasons, allRoster, allCompetitions = [], allBouts, onNotify }) {
   const [recordView, setRecordView] = useState('leaderboards'); // 'leaderboards' | 'history'
   const [recordScope, setRecordScope] = useState('career'); // 'career' | 'single_season'
   const [weightFilter, setWeightFilter] = useState('ALL');
+  const [eventTypeFilter, setEventTypeFilter] = useState('ALL'); // 'ALL' | 'dual' | 'tournament' | 'conference' | 'postseason'
   const [categoryId, setCategoryId] = useState('wins');
   const [includeExhibitions, setIncludeExhibitions] = useState(true);
   const [selectedAthleteId, setSelectedAthleteId] = useState('');
@@ -5963,14 +5990,30 @@ function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
     return m;
   }, [allRoster]);
 
+  const compMap = useMemo(() => {
+    const m = new Map();
+    for (const c of allCompetitions) m.set(c.id, c);
+    return m;
+  }, [allCompetitions]);
+
   const validBouts = useMemo(() => {
     return allBouts.filter((b) => {
       if (String(b.method || '').toUpperCase() === 'BYE' || b.result === 'BYE') return false;
       if (!includeExhibitions && b.isExhibition) return false;
       if (weightFilter !== 'ALL' && String(b.weight) !== String(weightFilter)) return false;
+      if (eventTypeFilter === 'dual' && b.eventType !== 'dual') return false;
+      if (eventTypeFilter === 'tournament' && b.eventType !== 'tournament') return false;
+      if (eventTypeFilter === 'conference') {
+        const comp = compMap.get(b.competitionId);
+        if (!comp?.isConference) return false;
+      }
+      if (eventTypeFilter === 'postseason') {
+        const comp = compMap.get(b.competitionId);
+        if (!comp?.isPostseason) return false;
+      }
       return true;
     });
-  }, [allBouts, includeExhibitions, weightFilter]);
+  }, [allBouts, compMap, includeExhibitions, weightFilter, eventTypeFilter]);
 
   const leaderboardEntries = useMemo(() => {
     const groups = new Map();
@@ -6278,9 +6321,23 @@ function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
 
   const activeCategoryObj =
     RECORD_CATEGORIES.find((c) => c.id === categoryId) || RECORD_CATEGORIES[0];
-  const scopeSubtitle = `${recordScope === 'career' ? 'Career' : 'Single-Season'} • ${
-    weightFilter === 'ALL' ? 'All Weight Classes' : `${weightFilter} lbs`
-  }`;
+  const formatFilterLabel =
+    eventTypeFilter === 'dual'
+      ? 'Duals Only'
+      : eventTypeFilter === 'tournament'
+      ? 'Tournaments Only'
+      : eventTypeFilter === 'conference'
+      ? 'Conference Only'
+      : eventTypeFilter === 'postseason'
+      ? 'Postseason Only'
+      : '';
+  const scopeSubtitle = [
+    recordScope === 'career' ? 'Career' : 'Single-Season',
+    weightFilter === 'ALL' ? 'All Weight Classes' : `${weightFilter} lbs`,
+    formatFilterLabel
+  ]
+    .filter(Boolean)
+    .join(' • ');
 
   const sidearmRecordHtml = useMemo(
     () =>
@@ -6371,7 +6428,7 @@ function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
       {recordView === 'leaderboards' ? (
         <>
           {/* LEADERBOARD FILTERS */}
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
             <div>
               <label className="block font-bold uppercase text-slate-500 mb-1">Record Scope</label>
               <select
@@ -6397,6 +6454,21 @@ function RecordBookSection({ seasons, allRoster, allBouts, onNotify }) {
                     {w} lbs
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-bold uppercase text-slate-500 mb-1">Format</label>
+              <select
+                value={eventTypeFilter}
+                onChange={(e) => setEventTypeFilter(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 font-bold text-slate-900"
+              >
+                <option value="ALL">Duals + Tournaments</option>
+                <option value="dual">Duals Only</option>
+                <option value="tournament">Tournaments Only</option>
+                <option value="conference">Conference Only</option>
+                <option value="postseason">Postseason Only</option>
               </select>
             </div>
 
