@@ -1411,6 +1411,195 @@ function getDualTeamPointsForMethod(method) {
   return 3;
 }
 
+function evaluateNcaaDualTiebreaker(varsityBouts, oppLabel = 'Opponent') {
+  const bouts = (varsityBouts || [])
+    .filter((b) => !b.isExhibition)
+    .slice()
+    .sort((a, b) => (a.boutOrder || 0) - (b.boutOrder || 0));
+
+  if (!bouts.length) {
+    return {
+      winner: 'us',
+      criterionCode: 'A',
+      criterionLabel: 'Criterion A: Greater number of victories',
+      detail: '0-0'
+    };
+  }
+
+  // Criterion A: Greater number of victories (including forfeits)
+  const usWins = bouts.filter((b) => b.result === 'W').length;
+  const oppWins = bouts.filter((b) => b.result === 'L').length;
+  if (usWins !== oppWins) {
+    const usWon = usWins > oppWins;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: 'A',
+      criterionLabel: 'Criterion A: Greater number of victories',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(usWins, oppWins)}-${Math.min(usWins, oppWins)})`
+    };
+  }
+
+  // Criterion B: Greater number of falls, defaults, forfeits, and disqualifications (6-pt wins)
+  const sixPtMethods = new Set(['FALL', 'F', 'PIN', 'DEF', 'INJ', 'FOR', 'M-FOR', 'DQ']);
+  const usSixPt = bouts.filter(
+    (b) => b.result === 'W' && sixPtMethods.has(String(b.method || '').toUpperCase())
+  ).length;
+  const oppSixPt = bouts.filter(
+    (b) => b.result === 'L' && sixPtMethods.has(String(b.method || '').toUpperCase())
+  ).length;
+  if (usSixPt !== oppSixPt) {
+    const usWon = usSixPt > oppSixPt;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: 'B',
+      criterionLabel: 'Criterion B: Greater number of falls, defaults, forfeits & DQs',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(usSixPt, oppSixPt)}-${Math.min(usSixPt, oppSixPt)})`
+    };
+  }
+
+  // Criterion C: Greater number of technical falls
+  const usTf = bouts.filter(
+    (b) => b.result === 'W' && String(b.method || '').toUpperCase() === 'TF'
+  ).length;
+  const oppTf = bouts.filter(
+    (b) => b.result === 'L' && String(b.method || '').toUpperCase() === 'TF'
+  ).length;
+  if (usTf !== oppTf) {
+    const usWon = usTf > oppTf;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: 'C',
+      criterionLabel: 'Criterion C: Greater number of technical falls',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(usTf, oppTf)}-${Math.min(usTf, oppTf)})`
+    };
+  }
+
+  // Criterion D: Greater number of major decisions
+  const usMd = bouts.filter(
+    (b) => b.result === 'W' && String(b.method || '').toUpperCase() === 'MD'
+  ).length;
+  const oppMd = bouts.filter(
+    (b) => b.result === 'L' && String(b.method || '').toUpperCase() === 'MD'
+  ).length;
+  if (usMd !== oppMd) {
+    const usWon = usMd > oppMd;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: 'D',
+      criterionLabel: 'Criterion D: Greater number of major decisions',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(usMd, oppMd)}-${Math.min(usMd, oppMd)})`
+    };
+  }
+
+  // Helper to tally match points, takedowns, near-fall points & first takedown from periodLog + bout stats
+  const getBoutTelemetry = (b) => {
+    let usMatchPts = 0;
+    let oppMatchPts = 0;
+    if (b.winnerScore != null && b.loserScore != null) {
+      if (b.result === 'W') {
+        usMatchPts += Number(b.winnerScore) || 0;
+        oppMatchPts += Number(b.loserScore) || 0;
+      } else {
+        oppMatchPts += Number(b.winnerScore) || 0;
+        usMatchPts += Number(b.loserScore) || 0;
+      }
+    }
+
+    let usTd = Number(b.td || 0);
+    let oppTd = 0;
+    let usNfPts = 0;
+    let oppNfPts = 0;
+    let firstTdSide = null;
+
+    const periods = Array.isArray(b.periodLog) ? b.periodLog : [];
+    let loggedUsTd = 0;
+    for (const p of periods) {
+      for (const tok of p.us || []) {
+        if (/^Td\d+$/i.test(tok)) {
+          loggedUsTd++;
+          if (!firstTdSide) firstTdSide = 'us';
+        }
+        const nfMatch = tok.match(/^N(\d+)$/i);
+        if (nfMatch) usNfPts += Number(nfMatch[1]) || 0;
+      }
+      for (const tok of p.opp || []) {
+        if (/^Td\d+$/i.test(tok)) {
+          oppTd++;
+          if (!firstTdSide) firstTdSide = 'opp';
+        }
+        const nfMatch = tok.match(/^N(\d+)$/i);
+        if (nfMatch) oppNfPts += Number(nfMatch[1]) || 0;
+      }
+    }
+    if (loggedUsTd > usTd) usTd = loggedUsTd;
+
+    return { usMatchPts, oppMatchPts, usTd, oppTd, usNfPts, oppNfPts, firstTdSide };
+  };
+
+  let totalUsPts = 0;
+  let totalOppPts = 0;
+  let totalUsTd = 0;
+  let totalOppTd = 0;
+  let totalUsNfPts = 0;
+  let totalOppNfPts = 0;
+  let dualFirstTdSide = null;
+
+  for (const b of bouts) {
+    const t = getBoutTelemetry(b);
+    totalUsPts += t.usMatchPts;
+    totalOppPts += t.oppMatchPts;
+    totalUsTd += t.usTd;
+    totalOppTd += t.oppTd;
+    totalUsNfPts += t.usNfPts;
+    totalOppNfPts += t.oppNfPts;
+    if (!dualFirstTdSide && t.firstTdSide) {
+      dualFirstTdSide = t.firstTdSide;
+    }
+  }
+
+  // Criterion E: Greater number of total match points scored
+  if (totalUsPts !== totalOppPts) {
+    const usWon = totalUsPts > totalOppPts;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: 'E',
+      criterionLabel: 'Criterion E: Greater number of total match points scored',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(totalUsPts, totalOppPts)}-${Math.min(totalUsPts, totalOppPts)})`
+    };
+  }
+
+  // Criterion F: Greater number of takedowns
+  if (totalUsTd !== totalOppTd) {
+    const usWon = totalUsTd > totalOppTd;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: 'F',
+      criterionLabel: 'Criterion F: Greater number of takedowns',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(totalUsTd, totalOppTd)}-${Math.min(totalUsTd, totalOppTd)})`
+    };
+  }
+
+  // Criterion G: Greater number of near-fall points
+  if (totalUsNfPts !== totalOppNfPts) {
+    const usWon = totalUsNfPts > totalOppNfPts;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: 'G',
+      criterionLabel: 'Criterion G: Greater number of near-fall points',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(totalUsNfPts, totalOppNfPts)}-${Math.min(totalUsNfPts, totalOppNfPts)})`
+    };
+  }
+
+  // Criterion H: First takedown of the dual meet
+  const usWonFirstTd = dualFirstTdSide !== 'opp';
+  return {
+    winner: usWonFirstTd ? 'us' : 'opp',
+    criterionCode: 'H',
+    criterionLabel: 'Criterion H: First takedown of the dual meet',
+    detail: usWonFirstTd ? 'Gettysburg' : oppLabel
+  };
+}
+
 function parsePlainTextDualBoxScore(rawText, { allRoster = [], opponentNameHint = '' }) {
   const lines = String(rawText || '')
     .replace(/\r/g, '')
@@ -2672,7 +2861,9 @@ export default function App() {
     teamScoreOpp,
     teamDeductionUs = 0,
     teamDeductionOpp = 0,
-    teamDeductionNote = ''
+    teamDeductionNote = '',
+    tiebreakerWinner = '',
+    tiebreakerCriterion = ''
   }) {
     const priorForDual = bouts.filter((b) => b.competitionId === competition.id);
     const batch = writeBatch(db);
@@ -2728,6 +2919,8 @@ export default function App() {
       teamDeductionUs: Number(teamDeductionUs) || 0,
       teamDeductionOpp: Number(teamDeductionOpp) || 0,
       teamDeductionNote: String(teamDeductionNote || '').trim(),
+      tiebreakerWinner: tiebreakerWinner || '',
+      tiebreakerCriterion: tiebreakerCriterion || '',
       trackDualImported: true,
       boutCount: createdBouts.length
     };
@@ -3488,8 +3681,11 @@ function buildEnhancedDualSidearmHtml(comp, eventBouts, brandCfg) {
   const dedOpp = Number(comp.teamDeductionOpp || 0);
   const rawBoutUs = varsity.reduce((acc, b) => acc + (b.teamPtsFor || 0), 0);
   const rawBoutOpp = varsity.reduce((acc, b) => acc + (b.teamPtsAgainst || 0), 0);
-  const usScore = comp.teamScoreUs ?? Math.max(0, rawBoutUs - dedUs);
-  const oppScore = comp.teamScoreOpp ?? Math.max(0, rawBoutOpp - dedOpp);
+  const tbWinner = comp.tiebreakerWinner || '';
+  const usScore =
+    comp.teamScoreUs ?? Math.max(0, rawBoutUs - dedUs) + (tbWinner === 'us' ? 1 : 0);
+  const oppScore =
+    comp.teamScoreOpp ?? Math.max(0, rawBoutOpp - dedOpp) + (tbWinner === 'opp' ? 1 : 0);
 
   // Away team on left, Home team on right (home/neutral puts Gettysburg on right)
   const gettIsHome = comp.locationType !== 'away';
@@ -3744,74 +3940,13 @@ ${exhibition
         )}</div>`
       : ''
   }
-  <table style="width:100%;border-collapse:collapse;margin-bottom:12px;border:1px solid #cbd5e1;background:#ffffff;">
-    <tbody>
-      <tr>
-        <td style="width:32%;padding:14px 12px;text-align:center;border-right:1px solid #e2e8f0;vertical-align:middle;">
-          ${leftTeam.logoHtml}
-          <div style="font-size:15px;font-weight:800;color:#0f172a;">${escapeHtml(
-            leftTeam.name
-          )} <span style="font-size:11px;font-weight:700;color:#64748b;">(${escapeHtml(
-    leftTeam.code
-  )})</span></div>
-          <div style="font-size:28px;font-weight:900;line-height:1.1;margin-top:4px;color:${
-            leftTeam.color
-          };">${leftTeam.score}</div>
-        </td>
-        <td style="width:32%;padding:14px 12px;text-align:center;border-right:1px solid #cbd5e1;vertical-align:middle;">
-          ${rightTeam.logoHtml}
-          <div style="font-size:15px;font-weight:800;color:#0f172a;">${escapeHtml(
-            rightTeam.name
-          )} <span style="font-size:11px;font-weight:700;color:#64748b;">(${escapeHtml(
-    rightTeam.code
-  )})</span></div>
-          <div style="font-size:28px;font-weight:900;line-height:1.1;margin-top:4px;color:${
-            rightTeam.color
-          };">${rightTeam.score}</div>
-        </td>
-        <td style="width:36%;padding:12px 14px;background:#f8fafc;vertical-align:middle;font-size:12px;color:#1e293b;">
-          <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#002F6C;letter-spacing:0.04em;margin-bottom:6px;border-bottom:1px solid #cbd5e1;padding-bottom:4px;">Dual Match Summary</div>
-          <div style="margin-bottom:4px;"><strong>Varsity Bouts:</strong> GC ${gcVarsityWins}-${gcVarsityLosses}</div>
-          <div style="margin-bottom:4px;"><strong>GC Bonus Wins:</strong> ${gcBonusWins}</div>
-          <div><strong>GC Scoring:</strong> ${gcTdTotal} TD &bull; ${gcRevTotal} Rev &bull; ${gcEscTotal} Esc &bull; ${gcNfTotal} NF</div>
-        </td>
-      </tr>
-    </tbody>
-  </table>
-
-  <table style="width:100%;border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px;border:1px solid #cbd5e1;">
-    <thead>
-      <tr style="background:#1e293b;color:#f8fafc;font-size:11px;text-transform:uppercase;">
-        <th style="padding:7px 4px;width:24px;"></th>
-        <th style="padding:7px 10px;text-align:left;width:60px;">Wt.</th>
-        <th style="padding:7px 10px;text-align:left;">Result</th>
-        <th style="padding:7px 10px;text-align:left;width:130px;">Decision</th>
-        <th style="padding:7px 10px;text-align:center;width:54px;">${escapeHtml(
-          leftTeam.code
-        )}</th>
-        <th style="padding:7px 10px;text-align:center;width:54px;">${escapeHtml(
-          rightTeam.code
-        )}</th>
-      </tr>
-    </thead>
-    <tbody>
-${varsityRowsHtml}
-    </tbody>
-  </table>
   ${
-    dedUs > 0 || dedOpp > 0
-      ? `<div style="margin-top:6px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:4px;font-size:12px;font-weight:700;color:#991b1b;">* ${[
-          dedUs > 0
-            ? `Gettysburg deducted ${dedUs} team point${dedUs === 1 ? '' : 's'}`
-            : '',
-          dedOpp > 0
-            ? `${escapeHtml(oppName)} deducted ${dedOpp} team point${dedOpp === 1 ? '' : 's'}`
-            : ''
-        ]
-          .filter(Boolean)
-          .join('; ')}${
-          comp.teamDeductionNote ? ` (${escapeHtml(comp.teamDeductionNote)})` : ''
-        }</div>`
+    tbWinner
+      ? `<div style="margin-top:6px;padding:6px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;font-size:12px;font-weight:700;color:#1e3a8a;">* ${escapeHtml(
+          tbWinner === 'us' ? 'Gettysburg' : oppName
+        )} wins on NCAA Tiebreaker (${escapeHtml(
+          comp.tiebreakerCriterion || 'Criteria'
+        )}; +1 team point awarded)</div>`
       : ''
   }
 ${exhSectionHtml}
@@ -3894,9 +4029,12 @@ function EventBoxScoresSection({
     const exhibition = ordered.filter((b) => b.isExhibition);
     const dedUs = Number(activeComp.teamDeductionUs || 0);
     const dedOpp = Number(activeComp.teamDeductionOpp || 0);
-    const usTotal = activeComp.teamScoreUs ?? Math.max(0, runUs - dedUs);
-    const oppTotal = activeComp.teamScoreOpp ?? Math.max(0, runOpp - dedOpp);
-    return { varsity, exhibition, usTotal, oppTotal, dedUs, dedOpp };
+    const tbWinner = activeComp.tiebreakerWinner || '';
+    const usTotal =
+      activeComp.teamScoreUs ?? Math.max(0, runUs - dedUs) + (tbWinner === 'us' ? 1 : 0);
+    const oppTotal =
+      activeComp.teamScoreOpp ?? Math.max(0, runOpp - dedOpp) + (tbWinner === 'opp' ? 1 : 0);
+    return { varsity, exhibition, usTotal, oppTotal, dedUs, dedOpp, tbWinner };
   }, [activeComp, eventBouts]);
 
   const tournamentGrouped = useMemo(() => {
@@ -4469,6 +4607,13 @@ function EventBoxScoresSection({
                       .filter(Boolean)
                       .join('; ')}
                     {activeComp.teamDeductionNote ? ` (${activeComp.teamDeductionNote})` : ''}
+                  </div>
+                )}
+                {dualData.tbWinner && (
+                  <div className="bg-blue-50 border-t border-blue-200 px-4 py-2 text-xs font-bold text-blue-950">
+                    * {dualData.tbWinner === 'us' ? 'Gettysburg' : cleanOppName} wins on NCAA
+                    Tiebreaker ({activeComp.tiebreakerCriterion || 'Criteria'}; +1 team point
+                    awarded)
                   </div>
                 )}
               </div>
@@ -8399,6 +8544,7 @@ function MatchIngestionSection({
   const [manualDedUs, setManualDedUs] = useState(0);
   const [manualDedOpp, setManualDedOpp] = useState(0);
   const [manualDedNote, setManualDedNote] = useState('Unsportsmanlike conduct');
+  const [manualTbOverride, setManualTbOverride] = useState('auto');
   const [savingDual, setSavingDual] = useState(false);
 
   const activeDual = useMemo(
@@ -8437,13 +8583,14 @@ function MatchIngestionSection({
     if (parsedDualPreview && !parsedDualPreview.error) {
       setManualDedUs(parsedDualPreview.teamDeductionUs || 0);
       setManualDedOpp(parsedDualPreview.teamDeductionOpp || 0);
+      setManualTbOverride('auto');
       if (parsedDualPreview.teamDeductionNote) {
         setManualDedNote(parsedDualPreview.teamDeductionNote);
       }
     }
   }, [parsedDualPreview]);
 
-  const effectiveTeamScoreUs = useMemo(() => {
+  const rawAdjustedTeamScoreUs = useMemo(() => {
     if (!parsedDualPreview || parsedDualPreview.error) return 0;
     const rawBoutSum = parsedDualPreview.bouts
       .filter((b) => !b.isExhibition)
@@ -8451,13 +8598,43 @@ function MatchIngestionSection({
     return Math.max(0, rawBoutSum - (Number(manualDedUs) || 0));
   }, [parsedDualPreview, manualDedUs]);
 
-  const effectiveTeamScoreOpp = useMemo(() => {
+  const rawAdjustedTeamScoreOpp = useMemo(() => {
     if (!parsedDualPreview || parsedDualPreview.error) return 0;
     const rawBoutSum = parsedDualPreview.bouts
       .filter((b) => !b.isExhibition)
       .reduce((acc, b) => acc + Number(b.teamPtsAgainst || 0), 0);
     return Math.max(0, rawBoutSum - (Number(manualDedOpp) || 0));
   }, [parsedDualPreview, manualDedOpp]);
+
+  const tiebreakerEvaluation = useMemo(() => {
+    if (!parsedDualPreview || parsedDualPreview.error) return null;
+    if (rawAdjustedTeamScoreUs !== rawAdjustedTeamScoreOpp) return null;
+    const oppLabel =
+      activeDual?.name?.replace(/^(vs\.?|at|@)\s+/i, '').trim() ||
+      parsedDualPreview.opponentCode ||
+      'Opponent';
+    const autoEval = evaluateNcaaDualTiebreaker(parsedDualPreview.bouts, oppLabel);
+    const resolvedWinner =
+      manualTbOverride === 'us' || manualTbOverride === 'opp'
+        ? manualTbOverride
+        : autoEval.winner;
+    return {
+      ...autoEval,
+      winner: resolvedWinner,
+      summaryText: `${autoEval.criterionLabel} — ${autoEval.detail}`
+    };
+  }, [
+    parsedDualPreview,
+    rawAdjustedTeamScoreUs,
+    rawAdjustedTeamScoreOpp,
+    activeDual,
+    manualTbOverride
+  ]);
+
+  const effectiveTeamScoreUs =
+    rawAdjustedTeamScoreUs + (tiebreakerEvaluation?.winner === 'us' ? 1 : 0);
+  const effectiveTeamScoreOpp =
+    rawAdjustedTeamScoreOpp + (tiebreakerEvaluation?.winner === 'opp' ? 1 : 0);
 
   async function handleCommitDualSheet() {
     if (!activeDual || !parsedDualPreview || parsedDualPreview.error || !parsedDualPreview.bouts.length) {
@@ -8475,7 +8652,9 @@ function MatchIngestionSection({
         teamDeductionNote:
           (Number(manualDedUs) || 0) > 0 || (Number(manualDedOpp) || 0) > 0
             ? manualDedNote
-            : ''
+            : '',
+        tiebreakerWinner: tiebreakerEvaluation?.winner || '',
+        tiebreakerCriterion: tiebreakerEvaluation?.summaryText || ''
       });
     } finally {
       setSavingDual(false);
@@ -8814,6 +8993,36 @@ function MatchIngestionSection({
                 </div>
               )}
 
+              {tiebreakerEvaluation && (
+                <div className="bg-blue-50 border border-blue-300 rounded-md p-3 space-y-2 text-xs text-blue-950">
+                  <div className="font-extrabold">
+                    NCAA Dual Tiebreaker Triggered ({rawAdjustedTeamScoreUs}-
+                    {rawAdjustedTeamScoreOpp} Tie)
+                  </div>
+                  <div className="text-[11px] font-semibold">
+                    {tiebreakerEvaluation.summaryText} (+1 team point)
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-blue-900 mb-0.5">
+                      Tiebreaker Winner Override
+                    </label>
+                    <select
+                      value={manualTbOverride}
+                      onChange={(e) => setManualTbOverride(e.target.value)}
+                      className="w-full rounded border border-blue-300 bg-white px-2 py-1 text-xs font-bold"
+                    >
+                      <option value="auto">
+                        Auto ({tiebreakerEvaluation.winner === 'us' ? 'Gettysburg +1' : `${parsedDualPreview.opponentCode} +1`})
+                      </option>
+                      <option value="us">Award Tiebreaker (+1) to Gettysburg</option>
+                      <option value="opp">
+                        Award Tiebreaker (+1) to {parsedDualPreview.opponentCode}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={
@@ -8856,6 +9065,15 @@ function MatchIngestionSection({
                         <div className="text-[10px] text-amber-200">
                           Includes -{manualDedUs} GC / -{manualDedOpp}{' '}
                           {parsedDualPreview.opponentCode} ({manualDedNote})
+                        </div>
+                      )}
+                      {tiebreakerEvaluation && (
+                        <div className="text-[10px] text-sky-200">
+                          NCAA Tiebreaker {tiebreakerEvaluation.criterionCode} (+1{' '}
+                          {tiebreakerEvaluation.winner === 'us'
+                            ? 'GETT'
+                            : parsedDualPreview.opponentCode}
+                          )
                         </div>
                       )}
                     </div>
