@@ -1411,7 +1411,11 @@ function getDualTeamPointsForMethod(method) {
   return 3;
 }
 
-function evaluateNcaaDualTiebreaker(varsityBouts, oppLabel = 'Opponent') {
+function evaluateNcaaDualTiebreaker(
+  varsityBouts,
+  oppLabel = 'Opponent',
+  { dedUs = 0, dedOpp = 0 } = {}
+) {
   const bouts = (varsityBouts || [])
     .filter((b) => !b.isExhibition)
     .slice()
@@ -1420,26 +1424,26 @@ function evaluateNcaaDualTiebreaker(varsityBouts, oppLabel = 'Opponent') {
   if (!bouts.length) {
     return {
       winner: 'us',
-      criterionCode: 'A',
-      criterionLabel: 'Criterion A: Greater number of victories',
+      criterionCode: '3.21.a',
+      criterionLabel: 'criterion 3.21.a (Greater number of victories)',
       detail: '0-0'
     };
   }
 
-  // Criterion A: Greater number of victories (including forfeits)
+  // 3.21.a: Greater number of victories (forfeits, defaults & DQs count toward total victories)
   const usWins = bouts.filter((b) => b.result === 'W').length;
   const oppWins = bouts.filter((b) => b.result === 'L').length;
   if (usWins !== oppWins) {
     const usWon = usWins > oppWins;
     return {
       winner: usWon ? 'us' : 'opp',
-      criterionCode: 'A',
-      criterionLabel: 'Criterion A: Greater number of victories',
+      criterionCode: '3.21.a',
+      criterionLabel: 'criterion 3.21.a (Greater number of victories)',
       detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(usWins, oppWins)}-${Math.min(usWins, oppWins)})`
     };
   }
 
-  // Criterion B: Greater number of falls, defaults, forfeits, and disqualifications (6-pt wins)
+  // 3.21.b: Combined total number of falls, forfeits, defaults and disqualifications
   const sixPtMethods = new Set(['FALL', 'F', 'PIN', 'DEF', 'INJ', 'FOR', 'M-FOR', 'DQ']);
   const usSixPt = bouts.filter(
     (b) => b.result === 'W' && sixPtMethods.has(String(b.method || '').toUpperCase())
@@ -1451,151 +1455,121 @@ function evaluateNcaaDualTiebreaker(varsityBouts, oppLabel = 'Opponent') {
     const usWon = usSixPt > oppSixPt;
     return {
       winner: usWon ? 'us' : 'opp',
-      criterionCode: 'B',
-      criterionLabel: 'Criterion B: Greater number of falls, defaults, forfeits & DQs',
+      criterionCode: '3.21.b',
+      criterionLabel: 'criterion 3.21.b (Combined falls, forfeits, defaults & DQs)',
       detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(usSixPt, oppSixPt)}-${Math.min(usSixPt, oppSixPt)})`
     };
   }
 
-  // Criterion C: Greater number of technical falls
-  const usTf = bouts.filter(
-    (b) => b.result === 'W' && String(b.method || '').toUpperCase() === 'TF'
-  ).length;
-  const oppTf = bouts.filter(
-    (b) => b.result === 'L' && String(b.method || '').toUpperCase() === 'TF'
-  ).length;
-  if (usTf !== oppTf) {
-    const usWon = usTf > oppTf;
-    return {
-      winner: usWon ? 'us' : 'opp',
-      criterionCode: 'C',
-      criterionLabel: 'Criterion C: Greater number of technical falls',
-      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(usTf, oppTf)}-${Math.min(usTf, oppTf)})`
-    };
-  }
-
-  // Criterion D: Greater number of major decisions
-  const usMd = bouts.filter(
-    (b) => b.result === 'W' && String(b.method || '').toUpperCase() === 'MD'
-  ).length;
-  const oppMd = bouts.filter(
-    (b) => b.result === 'L' && String(b.method || '').toUpperCase() === 'MD'
-  ).length;
-  if (usMd !== oppMd) {
-    const usWon = usMd > oppMd;
-    return {
-      winner: usWon ? 'us' : 'opp',
-      criterionCode: 'D',
-      criterionLabel: 'Criterion D: Greater number of major decisions',
-      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(usMd, oppMd)}-${Math.min(usMd, oppMd)})`
-    };
-  }
-
-  // Helper to tally match points, takedowns, near-fall points & first takedown from periodLog + bout stats
-  const getBoutTelemetry = (b) => {
-    let usMatchPts = 0;
-    let oppMatchPts = 0;
-    if (b.winnerScore != null && b.loserScore != null) {
-      if (b.result === 'W') {
-        usMatchPts += Number(b.winnerScore) || 0;
-        oppMatchPts += Number(b.loserScore) || 0;
-      } else {
-        oppMatchPts += Number(b.winnerScore) || 0;
-        usMatchPts += Number(b.loserScore) || 0;
-      }
-    }
-
-    let usTd = Number(b.td || 0);
-    let oppTd = 0;
-    let usNfPts = 0;
-    let oppNfPts = 0;
-    let firstTdSide = null;
-
-    const periods = Array.isArray(b.periodLog) ? b.periodLog : [];
-    let loggedUsTd = 0;
-    for (const p of periods) {
-      for (const tok of p.us || []) {
-        if (/^Td\d+$/i.test(tok)) {
-          loggedUsTd++;
-          if (!firstTdSide) firstTdSide = 'us';
-        }
-        const nfMatch = tok.match(/^N(\d+)$/i);
-        if (nfMatch) usNfPts += Number(nfMatch[1]) || 0;
-      }
-      for (const tok of p.opp || []) {
-        if (/^Td\d+$/i.test(tok)) {
-          oppTd++;
-          if (!firstTdSide) firstTdSide = 'opp';
-        }
-        const nfMatch = tok.match(/^N(\d+)$/i);
-        if (nfMatch) oppNfPts += Number(nfMatch[1]) || 0;
-      }
-    }
-    if (loggedUsTd > usTd) usTd = loggedUsTd;
-
-    return { usMatchPts, oppMatchPts, usTd, oppTd, usNfPts, oppNfPts, firstTdSide };
-  };
-
+  // Criteria 3.21.c, 3.21.d, and 3.21.e count ONLY decisions, major decisions, and technical falls
+  const pointDecisionMethods = new Set(['DEC', 'MD', 'TF']);
   let totalUsPts = 0;
   let totalOppPts = 0;
-  let totalUsTd = 0;
-  let totalOppTd = 0;
   let totalUsNfPts = 0;
   let totalOppNfPts = 0;
+  let totalUsTd = 0;
+  let totalOppTd = 0;
   let dualFirstTdSide = null;
 
   for (const b of bouts) {
-    const t = getBoutTelemetry(b);
-    totalUsPts += t.usMatchPts;
-    totalOppPts += t.oppMatchPts;
-    totalUsTd += t.usTd;
-    totalOppTd += t.oppTd;
-    totalUsNfPts += t.usNfPts;
-    totalOppNfPts += t.oppNfPts;
-    if (!dualFirstTdSide && t.firstTdSide) {
-      dualFirstTdSide = t.firstTdSide;
+    const m = String(b.method || '').toUpperCase();
+    const isDecMdTf = pointDecisionMethods.has(m);
+
+    if (isDecMdTf && b.winnerScore != null && b.loserScore != null) {
+      if (b.result === 'W') {
+        totalUsPts += Number(b.winnerScore) || 0;
+        totalOppPts += Number(b.loserScore) || 0;
+      } else {
+        totalOppPts += Number(b.winnerScore) || 0;
+        totalUsPts += Number(b.loserScore) || 0;
+      }
+    }
+
+    let boutUsTd = isDecMdTf ? Number(b.td || 0) : 0;
+    let loggedUsTd = 0;
+    const periods = Array.isArray(b.periodLog) ? b.periodLog : [];
+
+    for (const p of periods) {
+      for (const tok of p.us || []) {
+        if (/^Td\d+$/i.test(tok)) {
+          if (!dualFirstTdSide) dualFirstTdSide = 'us';
+          if (isDecMdTf) loggedUsTd++;
+        }
+        if (isDecMdTf) {
+          const nfMatch = tok.match(/^N(\d+)$/i);
+          if (nfMatch) totalUsNfPts += Number(nfMatch[1]) || 0;
+        }
+      }
+      for (const tok of p.opp || []) {
+        if (/^Td\d+$/i.test(tok)) {
+          if (!dualFirstTdSide) dualFirstTdSide = 'opp';
+          if (isDecMdTf) totalOppTd++;
+        }
+        if (isDecMdTf) {
+          const nfMatch = tok.match(/^N(\d+)$/i);
+          if (nfMatch) totalOppNfPts += Number(nfMatch[1]) || 0;
+        }
+      }
+    }
+
+    if (isDecMdTf) {
+      if (loggedUsTd > boutUsTd) boutUsTd = loggedUsTd;
+      totalUsTd += boutUsTd;
     }
   }
 
-  // Criterion E: Greater number of total match points scored
+  // 3.21.c: Total match points scored only from decisions, major decisions and technical falls
   if (totalUsPts !== totalOppPts) {
     const usWon = totalUsPts > totalOppPts;
     return {
       winner: usWon ? 'us' : 'opp',
-      criterionCode: 'E',
-      criterionLabel: 'Criterion E: Greater number of total match points scored',
+      criterionCode: '3.21.c',
+      criterionLabel: 'criterion 3.21.c (Total match points from Dec, MD & TF)',
       detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(totalUsPts, totalOppPts)}-${Math.min(totalUsPts, totalOppPts)})`
     };
   }
 
-  // Criterion F: Greater number of takedowns
-  if (totalUsTd !== totalOppTd) {
-    const usWon = totalUsTd > totalOppTd;
-    return {
-      winner: usWon ? 'us' : 'opp',
-      criterionCode: 'F',
-      criterionLabel: 'Criterion F: Greater number of takedowns',
-      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(totalUsTd, totalOppTd)}-${Math.min(totalUsTd, totalOppTd)})`
-    };
-  }
-
-  // Criterion G: Greater number of near-fall points
+  // 3.21.d: Total near fall points scored only from decisions, major decisions and technical falls
   if (totalUsNfPts !== totalOppNfPts) {
     const usWon = totalUsNfPts > totalOppNfPts;
     return {
       winner: usWon ? 'us' : 'opp',
-      criterionCode: 'G',
-      criterionLabel: 'Criterion G: Greater number of near-fall points',
+      criterionCode: '3.21.d',
+      criterionLabel: 'criterion 3.21.d (Total near-fall points from Dec, MD & TF)',
       detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(totalUsNfPts, totalOppNfPts)}-${Math.min(totalUsNfPts, totalOppNfPts)})`
     };
   }
 
-  // Criterion H: First takedown of the dual meet
+  // 3.21.e: Total number of takedowns scored only from decisions, major decisions and technical falls
+  if (totalUsTd !== totalOppTd) {
+    const usWon = totalUsTd > totalOppTd;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: '3.21.e',
+      criterionLabel: 'criterion 3.21.e (Total takedowns from Dec, MD & TF)',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.max(totalUsTd, totalOppTd)}-${Math.min(totalUsTd, totalOppTd)})`
+    };
+  }
+
+  // 3.21.f: Least number of unsportsmanlike conduct calls (using team point deductions)
+  const usUnsportsmanlike = Number(dedUs || 0);
+  const oppUnsportsmanlike = Number(dedOpp || 0);
+  if (usUnsportsmanlike !== oppUnsportsmanlike) {
+    const usWon = usUnsportsmanlike < oppUnsportsmanlike;
+    return {
+      winner: usWon ? 'us' : 'opp',
+      criterionCode: '3.21.f',
+      criterionLabel: 'criterion 3.21.f (Least unsportsmanlike conduct calls)',
+      detail: `${usWon ? 'Gettysburg' : oppLabel} (${Math.min(usUnsportsmanlike, oppUnsportsmanlike)}-${Math.max(usUnsportsmanlike, oppUnsportsmanlike)})`
+    };
+  }
+
+  // 3.21.g: First takedown scored in the dual meet
   const usWonFirstTd = dualFirstTdSide !== 'opp';
   return {
     winner: usWonFirstTd ? 'us' : 'opp',
-    criterionCode: 'H',
-    criterionLabel: 'Criterion H: First takedown of the dual meet',
+    criterionCode: '3.21.g',
+    criterionLabel: 'criterion 3.21.g (First takedown scored in the dual meet)',
     detail: usWonFirstTd ? 'Gettysburg' : oppLabel
   };
 }
@@ -3943,10 +3917,10 @@ ${exhibition
   ${
     tbWinner
       ? `<div style="margin-top:6px;padding:6px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;font-size:12px;font-weight:700;color:#1e3a8a;">* ${escapeHtml(
-          tbWinner === 'us' ? 'Gettysburg' : oppName
-        )} wins on NCAA Tiebreaker (${escapeHtml(
-          comp.tiebreakerCriterion || 'Criteria'
-        )}; +1 team point awarded)</div>`
+          tbWinner === 'us'
+            ? `Gettysburg ${usScore}, ${oppName} ${oppScore}`
+            : `${oppName} ${oppScore}, Gettysburg ${usScore}`
+        )}, ${escapeHtml(comp.tiebreakerCriterion || 'criterion 3.21')} (+1 team point awarded)</div>`
       : ''
   }
 ${exhSectionHtml}
@@ -4611,9 +4585,11 @@ function EventBoxScoresSection({
                 )}
                 {dualData.tbWinner && (
                   <div className="bg-blue-50 border-t border-blue-200 px-4 py-2 text-xs font-bold text-blue-950">
-                    * {dualData.tbWinner === 'us' ? 'Gettysburg' : cleanOppName} wins on NCAA
-                    Tiebreaker ({activeComp.tiebreakerCriterion || 'Criteria'}; +1 team point
-                    awarded)
+                    *{' '}
+                    {dualData.tbWinner === 'us'
+                      ? `Gettysburg ${dualData.usTotal}, ${cleanOppName} ${dualData.oppTotal}`
+                      : `${cleanOppName} ${dualData.oppTotal}, Gettysburg ${dualData.usTotal}`}
+                    , {activeComp.tiebreakerCriterion || 'criterion 3.21'} (+1 team point awarded)
                   </div>
                 )}
               </div>
@@ -8613,7 +8589,10 @@ function MatchIngestionSection({
       activeDual?.name?.replace(/^(vs\.?|at|@)\s+/i, '').trim() ||
       parsedDualPreview.opponentCode ||
       'Opponent';
-    const autoEval = evaluateNcaaDualTiebreaker(parsedDualPreview.bouts, oppLabel);
+    const autoEval = evaluateNcaaDualTiebreaker(parsedDualPreview.bouts, oppLabel, {
+      dedUs: manualDedUs,
+      dedOpp: manualDedOpp
+    });
     const resolvedWinner =
       manualTbOverride === 'us' || manualTbOverride === 'opp'
         ? manualTbOverride
@@ -8628,6 +8607,8 @@ function MatchIngestionSection({
     rawAdjustedTeamScoreUs,
     rawAdjustedTeamScoreOpp,
     activeDual,
+    manualDedUs,
+    manualDedOpp,
     manualTbOverride
   ]);
 
