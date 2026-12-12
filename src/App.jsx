@@ -5464,32 +5464,16 @@ function SeasonCareerCompilerSection({
     for (const b of careerAllBouts) {
       const athKey = b.athleteId || slugifyId('wrestler', b.wrestlerName);
       if (!athCareerWeightMap.has(athKey)) {
-        athCareerWeightMap.set(athKey, {
-          byWeight: Object.fromEntries(WEIGHT_CLASSES.map((w) => [w, { w: 0, l: 0 }])),
-          tourneyW: 0,
-          tourneyL: 0,
-          dualW: 0,
-          dualL: 0,
-          confW: 0,
-          confL: 0
-        });
+        athCareerWeightMap.set(
+          athKey,
+          Object.fromEntries(WEIGHT_CLASSES.map((w) => [w, { w: 0, l: 0 }]))
+        );
       }
-      const cEntry = athCareerWeightMap.get(athKey);
+      const wMap = athCareerWeightMap.get(athKey);
       const wt = String(b.weight || '');
-      const comp = compLookup.get(b.competitionId);
-      const isConf = Boolean(comp?.isConference);
-      const isDual = b.eventType === 'dual';
-
-      if (b.result === 'W') {
-        if (cEntry.byWeight[wt]) cEntry.byWeight[wt].w++;
-        if (isDual) cEntry.dualW++;
-        else cEntry.tourneyW++;
-        if (isConf) cEntry.confW++;
-      } else if (b.result === 'L') {
-        if (cEntry.byWeight[wt]) cEntry.byWeight[wt].l++;
-        if (isDual) cEntry.dualL++;
-        else cEntry.tourneyL++;
-        if (isConf) cEntry.confL++;
+      if (wMap[wt]) {
+        if (b.result === 'W') wMap[wt].w++;
+        else if (b.result === 'L') wMap[wt].l++;
       }
     }
 
@@ -5603,59 +5587,29 @@ function SeasonCareerCompilerSection({
     const breakdownLines = [];
     const alphaWrestlers = [...athList].sort((a, b) => a.name.localeCompare(b.name));
     alphaWrestlers.forEach((rec) => {
-      const careerRec = athCareerWeightMap.get(rec.athleteId) || {
-        byWeight: Object.fromEntries(WEIGHT_CLASSES.map((w) => [w, { w: 0, l: 0 }])),
-        tourneyW: 0,
-        tourneyL: 0,
-        dualW: 0,
-        dualL: 0,
-        confW: 0,
-        confL: 0
-      };
+      const careerWMap =
+        athCareerWeightMap.get(rec.athleteId) ||
+        Object.fromEntries(WEIGHT_CLASSES.map((w) => [w, { w: 0, l: 0 }]));
       let careerTotW = 0;
       let careerTotL = 0;
       WEIGHT_CLASSES.forEach((w) => {
-        careerTotW += careerRec.byWeight[w]?.w || 0;
-        careerTotL += careerRec.byWeight[w]?.l || 0;
+        careerTotW += careerWMap[w]?.w || 0;
+        careerTotL += careerWMap[w]?.l || 0;
       });
 
       breakdownLines.push(rec.name);
       breakdownLines.push(['Weight Class', selectedSeason, 'Career'].join('\t'));
       WEIGHT_CLASSES.forEach((wt) => {
         const sObj = rec.byWeightSeason[wt] || { w: 0, l: 0 };
-        const cObj = careerRec.byWeight[wt] || { w: 0, l: 0 };
+        const cObj = careerWMap[wt] || { w: 0, l: 0 };
         const sCell = sObj.w + sObj.l > 0 ? `${sObj.w}-${sObj.l}` : '—';
         const cCell = cObj.w + cObj.l > 0 ? `${cObj.w}-${cObj.l}` : '—';
         breakdownLines.push([`${wt} lbs`, sCell, cCell].join('\t'));
       });
-      breakdownLines.push(
-        [
-          'Overall Record',
-          formatRecPct(rec.wins, rec.losses),
-          formatRecPct(careerTotW, careerTotL)
-        ].join('\t')
-      );
-      breakdownLines.push(
-        [
-          'Tournament',
-          formatRecPct(rec.tourneyW, rec.tourneyL),
-          formatRecPct(careerRec.tourneyW, careerRec.tourneyL)
-        ].join('\t')
-      );
-      breakdownLines.push(
-        [
-          'Duals',
-          formatRecPct(rec.dualW, rec.dualL),
-          formatRecPct(careerRec.dualW, careerRec.dualL)
-        ].join('\t')
-      );
-      breakdownLines.push(
-        [
-          'Conference',
-          formatRecPct(rec.confW, rec.confL),
-          formatRecPct(careerRec.confW, careerRec.confL)
-        ].join('\t')
-      );
+      breakdownLines.push(['Overall Record', `${rec.wins}-${rec.losses}`, `${careerTotW}-${careerTotL}`].join('\t'));
+      breakdownLines.push(['Tournament', `${rec.tourneyW}-${rec.tourneyL}`, ''].join('\t'));
+      breakdownLines.push(['Duals', `${rec.dualW}-${rec.dualL}`, ''].join('\t'));
+      breakdownLines.push(['Conference', `${rec.confW}-${rec.confL}`, ''].join('\t'));
       breakdownLines.push('');
     });
     const seasonCareerBreakdownText =
