@@ -3824,6 +3824,9 @@ export default function App() {
             onEnrichTournamentTrack={enrichTournamentBoutsWithTrack}
             onSaveTrackDual={saveTrackDualBouts}
             onCommitHistoricalBulk={commitHistoricalBoutsBulk}
+            onToggleBoutExhibition={toggleBoutExhibition}
+            onDeleteBout={deleteSingleBout}
+            onRemoveDuplicates={removeDuplicateBoutsForComp}
             onGoToSchedule={() => {
               setMasterSection('schedule');
               setActivePillar('master');
@@ -3837,9 +3840,6 @@ export default function App() {
             seasonComps={seasonComps}
             allBouts={bouts}
             onNotify={setStatusBanner}
-            onToggleBoutExhibition={toggleBoutExhibition}
-            onDeleteBout={deleteSingleBout}
-            onRemoveDuplicates={removeDuplicateBoutsForComp}
           />
         ) : activePillar === 'stats' ? (
           <SeasonCareerCompilerSection
@@ -4531,10 +4531,7 @@ function EventBoxScoresSection({
   setSelectedSeason,
   seasonComps,
   allBouts,
-  onNotify,
-  onToggleBoutExhibition,
-  onDeleteBout,
-  onRemoveDuplicates
+  onNotify
 }) {
   const [selectedCompId, setSelectedCompId] = useState('');
   const [expandedBoutIds, setExpandedBoutIds] = useState({});
@@ -4745,27 +4742,6 @@ function EventBoxScoresSection({
                 </button>
               </>
             )}
-
-            {(() => {
-              const seen = new Set();
-              let dupCount = 0;
-              for (const b of eventBouts) {
-                const sig = `${b.weight}__${b.athleteId || b.wrestlerName}__${b.result}__${String(
-                  b.scoreDetail || ''
-                ).toLowerCase()}`;
-                if (seen.has(sig)) dupCount++;
-                else seen.add(sig);
-              }
-              return dupCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => onRemoveDuplicates?.(activeComp.id)}
-                  className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-2 rounded-md cursor-pointer"
-                >
-                  Remove {dupCount} Duplicate{dupCount === 1 ? '' : 's'}
-                </button>
-              ) : null;
-            })()}
 
             <button
               type="button"
@@ -5130,7 +5106,6 @@ function EventBoxScoresSection({
                       <th className="py-2.5 px-3 text-left w-36">Decision</th>
                       <th className="py-2.5 px-3 text-center w-14">{leftSide.code}</th>
                       <th className="py-2.5 px-3 text-center w-14">{rightSide.code}</th>
-                      <th className="py-2.5 px-2 text-right w-24">Edit</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -5173,30 +5148,10 @@ function EventBoxScoresSection({
                             </td>
                             <td className="py-2.5 px-3 text-center font-extrabold">{leftRun}</td>
                             <td className="py-2.5 px-3 text-center font-extrabold">{rightRun}</td>
-                            <td
-                              className="py-2 px-2 text-right whitespace-nowrap"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => onToggleBoutExhibition?.(b.id)}
-                                className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 mr-1.5 cursor-pointer"
-                              >
-                                {b.isExhibition ? 'Varsity' : 'Exh'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteBout?.(b.id)}
-                                title="Delete bout"
-                                className="text-rose-700 hover:text-rose-900 p-0.5 rounded hover:bg-rose-50 cursor-pointer"
-                              >
-                                {renderLucideIcon(Trash2, 'h-3.5 w-3.5 inline')}
-                              </button>
-                            </td>
                           </tr>
                           {isOpen && (
                             <tr className="bg-slate-50">
-                              <td colSpan={7} className="px-4 py-3">
+                              <td colSpan={6} className="px-4 py-3">
                                 {renderLivePeriodTable(b)}
                               </td>
                             </tr>
@@ -5285,30 +5240,10 @@ function EventBoxScoresSection({
                               <td className="py-2.5 px-3 font-mono font-bold text-[#002F6C] w-36">
                                 {b.scoreDetail}
                               </td>
-                              <td
-                                className="py-2 px-2 text-right whitespace-nowrap"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => onToggleBoutExhibition?.(b.id)}
-                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 mr-1.5 cursor-pointer"
-                                >
-                                  {b.isExhibition ? 'Varsity' : 'Exh'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteBout?.(b.id)}
-                                  title="Delete bout"
-                                  className="text-rose-700 hover:text-rose-900 p-0.5 rounded hover:bg-rose-50 cursor-pointer"
-                                >
-                                  {renderLucideIcon(Trash2, 'h-3.5 w-3.5 inline')}
-                                </button>
-                              </td>
                             </tr>
                             {isOpen && (
                               <tr className="bg-slate-50">
-                                <td colSpan={5} className="px-4 py-3">
+                                <td colSpan={4} className="px-4 py-3">
                                   {renderLivePeriodTable(b)}
                                 </td>
                               </tr>
@@ -8790,6 +8725,9 @@ function MatchIngestionSection({
   onEnrichTournamentTrack,
   onSaveTrackDual,
   onCommitHistoricalBulk,
+  onToggleBoutExhibition,
+  onDeleteBout,
+  onRemoveDuplicates,
   onGoToSchedule
 }) {
   const [ingestMode, setIngestMode] = useState('dual');
@@ -9576,9 +9514,31 @@ function MatchIngestionSection({
                 </>
               ) : savedEventBouts.length > 0 ? (
                 <div className="space-y-3">
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-                    Saved Dual Bouts for {activeDual?.name} ({savedEventBouts.length})
-                  </h2>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                      Saved Dual Bouts for {activeDual?.name} ({savedEventBouts.length})
+                    </h2>
+                    {(() => {
+                      const seen = new Set();
+                      let dupCount = 0;
+                      for (const b of savedEventBouts) {
+                        const sig = `${b.weight}__${b.athleteId || b.wrestlerName}__${b.result}__${String(
+                          b.scoreDetail || ''
+                        ).toLowerCase()}`;
+                        if (seen.has(sig)) dupCount++;
+                        else seen.add(sig);
+                      }
+                      return dupCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveDuplicates?.(activeDual?.id)}
+                          className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-1.5 rounded-md cursor-pointer"
+                        >
+                          Remove {dupCount} Duplicate{dupCount === 1 ? '' : 's'}
+                        </button>
+                      ) : null;
+                    })()}
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs border-collapse">
                       <thead>
@@ -9592,6 +9552,7 @@ function MatchIngestionSection({
                           <th className="py-2 px-2 text-center">R</th>
                           <th className="py-2 px-2 text-center">E</th>
                           <th className="py-2 px-2 text-center">NF</th>
+                          <th className="py-2 px-2 text-right">Edit</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -9613,6 +9574,23 @@ function MatchIngestionSection({
                               <td className="py-2 px-2 text-center">{b.rv || 0}</td>
                               <td className="py-2 px-2 text-center">{b.esc || 0}</td>
                               <td className="py-2 px-2 text-center">{b.nf || 0}</td>
+                              <td className="py-2 px-2 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleBoutExhibition?.(b.id)}
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 mr-1.5 cursor-pointer"
+                                >
+                                  {b.isExhibition ? 'Varsity' : 'Exh'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteBout?.(b.id)}
+                                  title="Delete bout"
+                                  className="text-rose-700 hover:text-rose-900 p-0.5 rounded hover:bg-rose-50 cursor-pointer"
+                                >
+                                  {renderLucideIcon(Trash2, 'h-3.5 w-3.5 inline')}
+                                </button>
+                              </td>
                             </tr>
                           ))}
                       </tbody>
@@ -10032,52 +10010,90 @@ function MatchIngestionSection({
                   ))}
                 </div>
               ) : savedEventBouts.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 uppercase text-slate-500">
-                        <th className="py-2 px-2 text-center">Wt</th>
-                        <th className="py-2 px-3 text-left">Wrestler</th>
-                        <th className="py-2 px-3 text-left">Round</th>
-                        <th className="py-2 px-3 text-left">Opponent</th>
-                        <th className="py-2 px-2 text-center">Res</th>
-                        <th className="py-2 px-3 text-left">Result Detail</th>
-                        <th className="py-2 px-2 text-center">TD</th>
-                        <th className="py-2 px-2 text-center">R</th>
-                        <th className="py-2 px-2 text-center">E</th>
-                        <th className="py-2 px-2 text-center">NF</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {savedEventBouts
-                        .slice()
-                        .sort(
-                          (a, b) =>
-                            Number(a.weight) - Number(b.weight) ||
-                            a.wrestlerName.localeCompare(b.wrestlerName) ||
-                            (a.roundOrder || 0) - (b.roundOrder || 0)
-                        )
-                        .map((b) => (
-                          <tr key={b.id} className="hover:bg-slate-50">
-                            <td className="py-2 px-2 text-center font-bold text-red-900">
-                              {b.weight}
-                            </td>
-                            <td className="py-2 px-3 font-bold text-slate-900">{b.wrestlerName}</td>
-                            <td className="py-2 px-3 text-slate-600">{b.round}</td>
-                            <td className="py-2 px-3 text-slate-800">
-                              {b.opponentName}{' '}
-                              {b.opponentSchool ? `(${b.opponentSchool})` : ''}
-                            </td>
-                            <td className="py-2 px-2 text-center font-extrabold">{b.result}</td>
-                            <td className="py-2 px-3 font-semibold">{b.scoreDetail}</td>
-                            <td className="py-2 px-2 text-center text-slate-700">{b.td || 0}</td>
-                            <td className="py-2 px-2 text-center text-slate-700">{b.rv || 0}</td>
-                            <td className="py-2 px-2 text-center text-slate-700">{b.esc || 0}</td>
-                            <td className="py-2 px-2 text-center text-slate-700">{b.nf || 0}</td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-700">
+                      Manage Saved Tournament Bouts ({savedEventBouts.length})
+                    </span>
+                    {(() => {
+                      const seen = new Set();
+                      let dupCount = 0;
+                      for (const b of savedEventBouts) {
+                        const sig = `${b.weight}__${b.athleteId || b.wrestlerName}__${b.result}__${String(
+                          b.scoreDetail || ''
+                        ).toLowerCase()}`;
+                        if (seen.has(sig)) dupCount++;
+                        else seen.add(sig);
+                      }
+                      return dupCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveDuplicates?.(activeComp?.id)}
+                          className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-1.5 rounded-md cursor-pointer"
+                        >
+                          Remove {dupCount} Duplicate{dupCount === 1 ? '' : 's'}
+                        </button>
+                      ) : null;
+                    })()}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 uppercase text-slate-500">
+                          <th className="py-2 px-2 text-center">Wt</th>
+                          <th className="py-2 px-3 text-left">Wrestler</th>
+                          <th className="py-2 px-3 text-left">Round</th>
+                          <th className="py-2 px-3 text-left">Opponent</th>
+                          <th className="py-2 px-2 text-center">Res</th>
+                          <th className="py-2 px-3 text-left">Result Detail</th>
+                          <th className="py-2 px-2 text-center">TD</th>
+                          <th className="py-2 px-2 text-center">R</th>
+                          <th className="py-2 px-2 text-center">E</th>
+                          <th className="py-2 px-2 text-center">NF</th>
+                          <th className="py-2 px-2 text-right">Edit</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {savedEventBouts
+                          .slice()
+                          .sort(
+                            (a, b) =>
+                              Number(a.weight) - Number(b.weight) ||
+                              a.wrestlerName.localeCompare(b.wrestlerName) ||
+                              (a.roundOrder || 0) - (b.roundOrder || 0)
+                          )
+                          .map((b) => (
+                            <tr key={b.id} className="hover:bg-slate-50">
+                              <td className="py-2 px-2 text-center font-bold text-red-900">
+                                {b.weight}
+                              </td>
+                              <td className="py-2 px-3 font-bold text-slate-900">{b.wrestlerName}</td>
+                              <td className="py-2 px-3 text-slate-600">{b.round}</td>
+                              <td className="py-2 px-3 text-slate-800">
+                                {b.opponentName}{' '}
+                                {b.opponentSchool ? `(${b.opponentSchool})` : ''}
+                              </td>
+                              <td className="py-2 px-2 text-center font-extrabold">{b.result}</td>
+                              <td className="py-2 px-3 font-semibold">{b.scoreDetail}</td>
+                              <td className="py-2 px-2 text-center text-slate-700">{b.td || 0}</td>
+                              <td className="py-2 px-2 text-center text-slate-700">{b.rv || 0}</td>
+                              <td className="py-2 px-2 text-center text-slate-700">{b.esc || 0}</td>
+                              <td className="py-2 px-2 text-center text-slate-700">{b.nf || 0}</td>
+                              <td className="py-2 px-2 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteBout?.(b.id)}
+                                  title="Delete bout"
+                                  className="text-rose-700 hover:text-rose-900 p-0.5 rounded hover:bg-rose-50 cursor-pointer"
+                                >
+                                  {renderLucideIcon(Trash2, 'h-3.5 w-3.5 inline')}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               ) : (
                 <div className="border border-dashed border-slate-300 rounded-lg p-8 text-center text-xs text-slate-500">
