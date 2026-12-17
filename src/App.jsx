@@ -224,19 +224,66 @@ function resolveCanonicalEventSeries(rawName, eventType, allSeries) {
   const norm = normalizePersonKey(canonicalTitle);
   if (!norm) return { matchType: 'new', series: null, canonicalTitle };
 
+  // 1. Exact match on normalized title or explicit aliases only
   for (const s of allSeries) {
-    const pool = [s.title, ...(s.aliases || [])].map(normalizePersonKey);
+    const pool = [s.title, ...(s.aliases || [])].map(normalizePersonKey).filter(Boolean);
     if (pool.includes(norm)) {
       return { matchType: 'exact', series: s, canonicalTitle: s.title };
     }
   }
 
+  // 2. Strict fuzzy match: ignore generic wrestling event words and require high similarity
+  const genericWords = new Set([
+    'invitational',
+    'invite',
+    'open',
+    'classic',
+    'championship',
+    'championships',
+    'tournament',
+    'dual',
+    'duals',
+    'quad',
+    'tri',
+    'meet',
+    'regional',
+    'regionals',
+    'college',
+    'university',
+    'state',
+    'the',
+    'and',
+    'of',
+    'at',
+    'vs'
+  ]);
+  const toCoreTokens = (str) =>
+    normalizePersonKey(str)
+      .split(' ')
+      .filter((t) => t.length >= 3 && !genericWords.has(t));
+
+  const coreTokens = toCoreTokens(canonicalTitle);
+
   const fuzzy = allSeries.find((s) => {
+    if (s.eventType !== eventType) return false;
     const sNorm = normalizePersonKey(s.title);
-    return (
-      s.eventType === eventType &&
-      (levenshtein(norm, sNorm) <= 3 || sNorm.includes(norm) || norm.includes(sNorm))
-    );
+    if (!sNorm) return false;
+
+    // Very close spelling match only when lengths are comparable
+    const lenDiff = Math.abs(norm.length - sNorm.length);
+    const maxLen = Math.max(norm.length, sNorm.length);
+    if (maxLen >= 6 && lenDiff <= 2 && levenshtein(norm, sNorm) <= 2) {
+      return true;
+    }
+
+    // Core-token overlap (at least 2 shared meaningful words, or 100% match on a single long word)
+    const sCoreTokens = toCoreTokens(s.title);
+    if (!coreTokens.length || !sCoreTokens.length) return false;
+    const shared = coreTokens.filter((t) => sCoreTokens.includes(t));
+    if (shared.length >= 2 && shared.length >= Math.min(coreTokens.length, sCoreTokens.length) * 0.67) {
+      return true;
+    }
+    return false;
   });
 
   if (fuzzy) {
@@ -2364,6 +2411,24 @@ export default function App() {
 
   // --- Schedule & Canonical Event Series Mutations ---
   async function ensureCanonicalSeries({ rawName, eventType, overrideSeriesId = null }) {
+    if (overrideSeriesId === '__new__') {
+      const cleanTitle = canonicalizeEventTitle(rawName) || rawName;
+      const id = slugifyId('series', cleanTitle);
+      const created = {
+        id,
+        title: cleanTitle,
+        eventType,
+        aliases: Array.from(new Set([cleanTitle, rawName].filter(Boolean)))
+      };
+      const nextSeriesList = [...eventSeries.filter((s) => s.id !== id), created].sort((a, b) =>
+        String(a.title || '').localeCompare(String(b.title || ''))
+      );
+      setEventSeries(nextSeriesList);
+      localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeriesList));
+      await setDoc(doc(db, EVENTS_COLLECTION, id), created, { merge: true });
+      return created;
+    }
+
     if (overrideSeriesId) {
       const existing = eventSeries.find((s) => s.id === overrideSeriesId);
       if (existing) {
@@ -2944,10 +3009,10 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-sm sm:text-base font-extrabold tracking-tight leading-tight group-hover:text-amber-300 transition">
-                Gettysburg Men's Wrestling Command Center
+                Gettysburg Wrestling Command Center
               </h1>
               <p className="text-[11px] text-red-200/80 hidden sm:block">
-                Program History and Records
+                Program History and Records &bull; Dual &amp; Tournament SID Analytics
               </p>
             </div>
           </div>
@@ -7281,7 +7346,9 @@ function MasterDataSection({
                       <div>
                         Canonical Series:{' '}
                         <strong className="text-red-950">
-                          {overrideSeriesId
+                          {overrideSeriesId === '__new__'
+                            ? `New Series: ${singleSeriesPreview.canonicalTitle}`
+                            : overrideSeriesId
                             ? eventSeries.find((s) => s.id === overrideSeriesId)?.title
                             : singleSeriesPreview.series?.title ||
                               singleSeriesPreview.canonicalTitle}
@@ -7295,6 +7362,9 @@ function MasterDataSection({
                         >
                           <option value="">
                             Auto: {singleSeriesPreview.series?.title || singleSeriesPreview.canonicalTitle}
+                          </option>
+                          <option value="__new__">
+                            + Create New Canonical Series: {singleSeriesPreview.canonicalTitle}
                           </option>
                           {eventSeries.map((s) => (
                             <option key={s.id} value={s.id}>
