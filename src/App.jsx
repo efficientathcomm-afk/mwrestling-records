@@ -2030,6 +2030,8 @@ export default function App() {
   const [selectedSeason, setSelectedSeason] = useState(DEFAULT_SEASON);
   const [globalSearch, setGlobalSearch] = useState('');
   const [inspectedAthlete, setInspectedAthlete] = useState(null);
+  const [recordBookJumpAthleteId, setRecordBookJumpAthleteId] = useState('');
+  const [recordBookJumpTab, setRecordBookJumpTab] = useState('');
   const [statusBanner, setStatusBanner] = useState('');
 
   async function fetchFromFirebase() {
@@ -2942,10 +2944,10 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-sm sm:text-base font-extrabold tracking-tight leading-tight group-hover:text-amber-300 transition">
-                Gettysburg Wrestling Command Center
+                Gettysburg Men's Wrestling Command Center
               </h1>
               <p className="text-[11px] text-red-200/80 hidden sm:block">
-                Program History and Records &bull; Dual &amp; Tournament SID Analytics
+                Program History and Records
               </p>
             </div>
           </div>
@@ -2970,7 +2972,9 @@ export default function App() {
                       key={a.id}
                       type="button"
                       onClick={() => {
-                        setInspectedAthlete(a);
+                        setRecordBookJumpAthleteId(a.id);
+                        setRecordBookJumpTab('history');
+                        setActivePillar('records');
                         setGlobalSearch('');
                       }}
                       className="flex w-full items-center justify-between border-b border-slate-100 px-3 py-2 text-left text-xs last:border-none hover:bg-red-50"
@@ -3252,6 +3256,12 @@ export default function App() {
             allCompetitions={competitions}
             allBouts={bouts}
             onNotify={setStatusBanner}
+            initialAthleteId={recordBookJumpAthleteId}
+            initialTab={recordBookJumpTab}
+            onClearJump={() => {
+              setRecordBookJumpAthleteId('');
+              setRecordBookJumpTab('');
+            }}
           />
         )}
       </main>
@@ -4928,6 +4938,12 @@ function SeasonCareerCompilerSection({
   const scopedBouts = useMemo(() => {
     return allBouts.filter((b) => {
       if (String(b.method || '').toUpperCase() === 'BYE' || b.result === 'BYE') return false;
+      if (
+        String(b.wrestlerName || '').trim().toLowerCase() === 'forfeit' ||
+        b.athleteId === 'wrestler_forfeit'
+      ) {
+        return false;
+      }
       if (scopeMode === 'season' && b.seasonId !== selectedSeason) return false;
       if (weightFilter !== 'ALL' && String(b.weight) !== String(weightFilter)) return false;
       if (eventTypeFilter === 'dual' && b.eventType !== 'dual') return false;
@@ -5332,6 +5348,8 @@ function SeasonCareerCompilerSection({
         b.seasonId === selectedSeason &&
         String(b.method || '').toUpperCase() !== 'BYE' &&
         b.result !== 'BYE' &&
+        String(b.wrestlerName || '').trim().toLowerCase() !== 'forfeit' &&
+        b.athleteId !== 'wrestler_forfeit' &&
         (includeExhibitions || !b.isExhibition)
     );
 
@@ -5339,6 +5357,8 @@ function SeasonCareerCompilerSection({
       (b) =>
         String(b.method || '').toUpperCase() !== 'BYE' &&
         b.result !== 'BYE' &&
+        String(b.wrestlerName || '').trim().toLowerCase() !== 'forfeit' &&
+        b.athleteId !== 'wrestler_forfeit' &&
         (includeExhibitions || !b.isExhibition)
     );
 
@@ -5581,11 +5601,7 @@ function SeasonCareerCompilerSection({
     // 7. Season/Career Records Breakdown (10 weights + Overall/Tournament/Duals/Conference)
     const breakdownSorted = seasonProfiles
       .slice()
-      .sort((a, b) => {
-        const aLast = rosterLookup.get(a.athleteId)?.lastName || splitFirstLastName(a.name).lastName || a.name;
-        const bLast = rosterLookup.get(b.athleteId)?.lastName || splitFirstLastName(b.name).lastName || b.name;
-        return aLast.localeCompare(bLast) || a.name.localeCompare(b.name);
-      });
+      .sort((a, b) => a.name.localeCompare(b.name));
     const breakdownBlocks = breakdownSorted.map((sRec) => {
       const cRec = careerAthMap.get(sRec.athleteId) || sRec;
       const rows = [
@@ -5595,28 +5611,28 @@ function SeasonCareerCompilerSection({
           const sw = sRec.byWeight[wt];
           const cw = cRec.byWeight[wt];
           return [
-            `${wt}`,
+            `${wt} lbs`,
             sw ? formatRecPct(sw.w, sw.l) : '—',
             cw ? formatRecPct(cw.w, cw.l) : '—'
           ].join('\t');
         }),
         [
-          'Overall',
+          'Overall Record',
           formatRecPct(sRec.wins, sRec.losses),
           formatRecPct(cRec.wins, cRec.losses)
         ].join('\t'),
         [
-          'Tourn',
+          'Tournament',
           formatRecPct(sRec.tourneyW, sRec.tourneyL),
           formatRecPct(cRec.tourneyW, cRec.tourneyL)
         ].join('\t'),
         [
-          'Dual',
+          'Duals',
           formatRecPct(sRec.dualW, sRec.dualL),
           formatRecPct(cRec.dualW, cRec.dualL)
         ].join('\t'),
         [
-          'Conf',
+          'Conference',
           formatRecPct(sRec.confW, sRec.confL),
           formatRecPct(cRec.confW, cRec.confL)
         ].join('\t')
@@ -9296,17 +9312,28 @@ function RecordBookSection({
   allRoster,
   allCompetitions,
   allBouts,
-  onNotify
+  onNotify,
+  initialAthleteId = '',
+  initialTab = '',
+  onClearJump
 }) {
-  const [recordTab, setRecordTab] = useState('career'); // 'career' | 'season' | 'history'
+  const [recordTab, setRecordTab] = useState(initialTab || 'career'); // 'career' | 'season' | 'history'
   const [category, setCategory] = useState('wins'); // 'wins' | 'winPct' | 'falls' | 'bonus' | 'tf' | 'md' | 'td' | 'streak' | 'fastestPin'
   const [weightFilter, setWeightFilter] = useState('ALL');
   const [eventTypeFilter, setEventTypeFilter] = useState('ALL');
   const [eraFilter, setEraFilter] = useState('ALL'); // 'ALL' | '3pt' | '2pt'
   const [minBouts, setMinBouts] = useState(5);
-  const [selectedAthleteId, setSelectedAthleteId] = useState('');
+  const [selectedAthleteId, setSelectedAthleteId] = useState(initialAthleteId || '');
   const [historySearch, setHistorySearch] = useState('');
   const [showHtmlModal, setShowHtmlModal] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) setRecordTab(initialTab);
+    if (initialAthleteId) setSelectedAthleteId(initialAthleteId);
+    if (initialTab || initialAthleteId) {
+      onClearJump?.();
+    }
+  }, [initialAthleteId, initialTab]);
 
   const seasonTdMap = useMemo(() => {
     const m = new Map();
@@ -9335,6 +9362,12 @@ function RecordBookSection({
   const filteredBouts = useMemo(() => {
     return allBouts.filter((b) => {
       if (String(b.method || '').toUpperCase() === 'BYE' || b.result === 'BYE') return false;
+      if (
+        String(b.wrestlerName || '').trim().toLowerCase() === 'forfeit' ||
+        b.athleteId === 'wrestler_forfeit'
+      ) {
+        return false;
+      }
       if (weightFilter !== 'ALL' && String(b.weight) !== String(weightFilter)) return false;
       if (eventTypeFilter === 'dual' && b.eventType !== 'dual') return false;
       if (eventTypeFilter === 'tournament' && b.eventType !== 'tournament') return false;
@@ -9498,6 +9531,12 @@ function RecordBookSection({
     const map = new Map();
     for (const b of allBouts) {
       if (String(b.method || '').toUpperCase() === 'BYE' || b.result === 'BYE') continue;
+      if (
+        String(b.wrestlerName || '').trim().toLowerCase() === 'forfeit' ||
+        b.athleteId === 'wrestler_forfeit'
+      ) {
+        continue;
+      }
       const id = b.athleteId || slugifyId('wrestler', b.wrestlerName);
       if (!map.has(id)) {
         const prof = rosterLookup.get(id);
