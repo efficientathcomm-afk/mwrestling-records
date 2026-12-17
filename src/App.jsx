@@ -3478,6 +3478,65 @@ export default function App() {
     }
   }
 
+// Edit a single saved bout and recalculate dual team score if applicable
+  async function updateSingleBout(updatedFields) {
+    const target = bouts.find((b) => b.id === updatedFields.id);
+    if (!target) return;
+
+    const isDual = target.eventType === 'dual';
+    const nextExh = isDual ? Boolean(updatedFields.isExhibition) : Boolean(target.isExhibition);
+    const nextResult = updatedFields.result || target.result;
+    const nextMethod = String(updatedFields.method || target.method || 'DEC').toUpperCase();
+    const pts = isDual && !nextExh && nextResult !== 'BYE' ? getDualTeamPointsForMethod(nextMethod) : 0;
+
+    const updatedBout = {
+      ...target,
+      ...updatedFields,
+      isExhibition: nextExh,
+      result: nextResult,
+      method: nextMethod,
+      round: isDual
+        ? nextExh
+          ? 'Extra Match (Exh.)'
+          : updatedFields.round || 'Dual'
+        : updatedFields.round || target.round,
+      teamPtsFor: isDual && nextResult === 'W' ? pts : 0,
+      teamPtsAgainst: isDual && nextResult === 'L' ? pts : 0,
+      td: Number(updatedFields.td) || 0,
+      rv: Number(updatedFields.rv) || 0,
+      esc: Number(updatedFields.esc) || 0,
+      nf: Number(updatedFields.nf) || 0
+    };
+
+    const nextBouts = bouts.map((b) => (b.id === updatedBout.id ? updatedBout : b));
+    const batch = writeBatch(db);
+    batch.set(doc(db, BOUTS_COLLECTION, updatedBout.id), updatedBout, { merge: true });
+
+    const comp = competitions.find((c) => c.id === updatedBout.competitionId);
+    const compBouts = nextBouts.filter((b) => b.competitionId === updatedBout.competitionId);
+    const updatedComp = await recalculateAndSaveDualScore(comp, compBouts, batch);
+
+    setBouts(nextBouts);
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    if (updatedComp) {
+      const nextComps = [...competitions.filter((c) => c.id !== updatedComp.id), updatedComp].sort(
+        compareEventsChronological
+      );
+      setCompetitions(nextComps);
+      localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    }
+
+    try {
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(`Updated bout: ${updatedBout.wrestlerName} (${updatedBout.weight} lbs).`);
+    } catch (err) {
+      console.error('[mwrest] Update bout error:', err);
+      setCloudStatus('error');
+      setStatusBanner(`Updated locally (Firestore error: ${err?.message})`);
+    }
+  }
+ 
   // Remove all exact duplicate bouts for a given competitionId
   async function removeDuplicateBoutsForComp(competitionId) {
     const compBouts = bouts.filter((b) => b.competitionId === competitionId);
@@ -3825,6 +3884,7 @@ export default function App() {
             onSaveTrackDual={saveTrackDualBouts}
             onCommitHistoricalBulk={commitHistoricalBoutsBulk}
             onToggleBoutExhibition={toggleBoutExhibition}
+            onUpdateBout={updateSingleBout}
             onDeleteBout={deleteSingleBout}
             onRemoveDuplicates={removeDuplicateBoutsForComp}
             onGoToSchedule={() => {
@@ -8733,6 +8793,31 @@ function MatchIngestionSection({
   const [ingestMode, setIngestMode] = useState('dual');
   const [histRawText, setHistRawText] = useState('');
   const [histSaving, setHistSaving] = useState(false);
+  const [editingBout, setEditingBout] = useState(null);
+  const [editDurationInput, setEditDurationInput] = useState('');
+
+  function openEditBout(b) {
+    setEditingBout({
+      ...b,
+      td: b.td || 0,
+      rv: b.rv || 0,
+      esc: b.esc || 0,
+      nf: b.nf || 0
+    });
+    setEditDurationInput(formatDuration(b.durationSec) || '');
+  }
+
+  async function handleSaveEditedBout(e) {
+    e.preventDefault();
+    if (!editingBout) return;
+    const durationSec = editDurationInput.trim() ? parseTimeToSec(editDurationInput.trim()) : null;
+    await onUpdateBout?.({
+      ...editingBout,
+      durationSec
+    });
+    setEditingBout(null);
+    setEditDurationInput('');
+  }
 
   const duals = useMemo(
     () => seasonComps.filter((c) => c.eventType === 'dual'),
@@ -9102,6 +9187,196 @@ function MatchIngestionSection({
             ))}
           </select>
         </div>
+          {/* EDIT SAVED BOUT MODAL */}
+  {editingBout && (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSaveEditedBout}
+        className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 shadow-2xl space-y-4"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+          <div>
+            <h3 className="text-base font-extrabold text-red-950">Edit Saved Bout</h3>
+            <p className="text-xs text-slate-500">
+              {editingBout.competitionName} &bull;{' '}
+              {editingBout.eventType === 'dual' ? 'Dual Meet' : 'Tournament'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEditingBout(null)}
+            className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+          >
+            {renderLucideIcon(X, 'h-4 w-4')}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Weight</label>
+            <select
+              value={editingBout.weight}
+              onChange={(e) => setEditingBout({ ...editingBout, weight: e.target.value })}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-bold"
+            >
+              {WEIGHT_CLASSES.map((w) => (
+                <option key={w} value={w}>
+                  {w} lbs
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Result</label>
+            <select
+              value={editingBout.result}
+              onChange={(e) => setEditingBout({ ...editingBout, result: e.target.value })}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-bold"
+            >
+              <option value="W">W</option>
+              <option value="L">L</option>
+              <option value="BYE">BYE</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Method</label>
+            <select
+              value={editingBout.method}
+              onChange={(e) => setEditingBout({ ...editingBout, method: e.target.value })}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-bold"
+            >
+              {['DEC', 'MD', 'TF', 'FALL', 'FOR', 'M-FOR', 'DEF', 'INJ', 'DQ', 'BYE'].map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Gettysburg Wrestler</label>
+            <input
+              type="text"
+              value={editingBout.wrestlerName || ''}
+              onChange={(e) => setEditingBout({ ...editingBout, wrestlerName: e.target.value })}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Opponent Name</label>
+            <input
+              type="text"
+              value={editingBout.opponentName || ''}
+              onChange={(e) => setEditingBout({ ...editingBout, opponentName: e.target.value })}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Opponent School</label>
+            <input
+              type="text"
+              value={editingBout.opponentSchool || ''}
+              onChange={(e) => setEditingBout({ ...editingBout, opponentSchool: e.target.value })}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Round</label>
+            <input
+              type="text"
+              value={editingBout.round || ''}
+              onChange={(e) => setEditingBout({ ...editingBout, round: e.target.value })}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Score Detail</label>
+            <input
+              type="text"
+              value={editingBout.scoreDetail || ''}
+              onChange={(e) => setEditingBout({ ...editingBout, scoreDetail: e.target.value })}
+              placeholder="e.g., DEC 6-2 or FALL 1:45"
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Time (m:ss)</label>
+            <input
+              type="text"
+              value={editDurationInput}
+              onChange={(e) => setEditDurationInput(e.target.value)}
+              placeholder="e.g., 2:34"
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2 text-xs">
+          {[
+            { key: 'td', label: 'TD' },
+            { key: 'rv', label: 'Rev' },
+            { key: 'esc', label: 'Esc' },
+            { key: 'nf', label: 'NF' }
+          ].map((stat) => (
+            <div key={stat.key}>
+              <label className="block font-bold text-slate-700 mb-1">{stat.label}</label>
+              <input
+                type="number"
+                min={0}
+                value={editingBout[stat.key] ?? 0}
+                onChange={(e) =>
+                  setEditingBout({
+                    ...editingBout,
+                    [stat.key]: Math.max(0, Number(e.target.value) || 0)
+                  })
+                }
+                className="w-full rounded border border-slate-300 px-2 py-1 text-center font-bold"
+              />
+            </div>
+          ))}
+        </div>
+
+        {editingBout.eventType === 'dual' && (
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(editingBout.isExhibition)}
+              onChange={(e) =>
+                setEditingBout({ ...editingBout, isExhibition: e.target.checked })
+              }
+            />
+            Extra / Exhibition (*) Match (0 team points)
+          </label>
+        )}
+
+        <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+          <button
+            type="button"
+            onClick={() => setEditingBout(null)}
+            className="px-3.5 py-2 rounded-md text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-md text-xs font-bold bg-red-900 hover:bg-red-800 text-white cursor-pointer"
+          >
+            Save Changes
+          </button>
+        </div>
+      </form>
+    </div>
+  )}
       </div>
 
       {/* ================================================================= */}
@@ -9582,7 +9857,14 @@ function MatchIngestionSection({
                                 >
                                   {b.isExhibition ? 'Varsity' : 'Exh'}
                                 </button>
-                                <button
+                                <button 
+                                  type="button" 
+                                  onClick={() => openEditBout(b)} 
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 mr-1.5 cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              <button
                                   type="button"
                                   onClick={() => onDeleteBout?.(b.id)}
                                   title="Delete bout"
@@ -10080,6 +10362,13 @@ function MatchIngestionSection({
                               <td className="py-2 px-2 text-center text-slate-700">{b.esc || 0}</td>
                               <td className="py-2 px-2 text-center text-slate-700">{b.nf || 0}</td>
                               <td className="py-2 px-2 text-right whitespace-nowrap">
+                                <button 
+                                  type="button" 
+                                  onClick={() => openEditBout(b)} 
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 mr-1.5 cursor-pointer"
+                              >
+                                Edit
+                              </button>
                                 <button
                                   type="button"
                                   onClick={() => onDeleteBout?.(b.id)}
