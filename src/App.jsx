@@ -2057,6 +2057,213 @@ function parseTrackTournamentScoreSheet(rawText, { allRoster = [], existingEvent
 }
 
 // ============================================================================
+// 2D. HISTORICAL MASS RESULTS PARSER (EXCEL / SHEETS CSV & TSV)
+// ============================================================================
+function deriveSeasonFromDate(dateStr, fallbackSeason = DEFAULT_SEASON) {
+  const iso = String(dateStr || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!iso) return fallbackSeason;
+  const year = Number(iso[1]);
+  const month = Number(iso[2]);
+  const startYear = month >= 8 ? year : year - 1;
+  const endShort = String(startYear + 1).slice(-2);
+  return `${startYear}-${endShort}`;
+}
+
+function normalizeHistoricalMethod(rawMethod) {
+  const m = String(rawMethod || '').trim().toUpperCase();
+  if (!m) return 'DEC';
+  if (m === 'F' || m === 'FALL' || m === 'PIN') return 'FALL';
+  if (m === 'TF' || m === 'TECH' || m === 'TECH FALL') return 'TF';
+  if (m === 'MD' || m === 'MAJ' || m === 'MAJOR' || m === 'MAJOR DEC') return 'MD';
+  if (m === 'DEC' || m === 'D') return 'DEC';
+  if (m === 'FOR' || m === 'FF' || m === 'FORFEIT') return 'FOR';
+  if (m === 'M-FOR' || m === 'MFOR' || m === 'MFF' || m === 'MED FOR') return 'M-FOR';
+  if (m === 'DEF' || m === 'INJ' || m === 'DEFAULT') return 'DEF';
+  if (m === 'DQ') return 'DQ';
+  if (m === 'BYE') return 'BYE';
+  return m;
+}
+
+function parseHistoricalBoutsBulk(rawText, { allRoster = [], defaultSeason = DEFAULT_SEASON } = {}) {
+  const rows = parseDelimitedRows(rawText);
+  if (rows.length < 2) {
+    return { error: 'Historical sheet appears empty or missing data rows.' };
+  }
+
+  const headers = rows[0].map((h) => h.toLowerCase().trim());
+  const findCol = (preds) => headers.findIndex((h) => preds.some((p) => p(h)));
+
+  const col = {
+    season: findCol([(h) => h === 'season']),
+    date: findCol([(h) => h === 'date']),
+    eventOrOpp: findCol([(h) => h === 'opponent', (h) => h === 'event / opponent', (h) => h === 'meet']),
+    wrestler: findCol([(h) => h === 'wrestler', (h) => h === 'athlete', (h) => h === 'name']),
+    weight: findCol([(h) => h.startsWith('wt'), (h) => h.startsWith('weight')]),
+    eventType: findCol([(h) => h === 'event', (h) => h === 'type', (h) => h === 'format']),
+    wl: findCol([(h) => h === 'w/l', (h) => h === 'result', (h) => h === 'win/loss']),
+    method: findCol([(h) => h === 'dec', (h) => h === 'method', (h) => h === 'win type']),
+    scFor: findCol([(h) => h === 'sc for', (h) => h === 'for', (h) => h === 'pts for']),
+    scAg: findCol([(h) => h === 'sc ag', (h) => h === 'against', (h) => h === 'pts ag']),
+    min: findCol([(h) => h === 'min', (h) => h === 'minutes']),
+    sec: findCol([(h) => h === 'sec', (h) => h === 'seconds']),
+    time: findCol([(h) => h === 'time']),
+    round: findCol([(h) => h === 'round']),
+    oppWrestler: findCol([(h) => h === 'opp wrestler', (h) => h === 'opponent wrestler']),
+    isConf: findCol([(h) => h === 'conf', (h) => h === 'conference', (h) => h === 'cc']),
+    isPost: findCol([(h) => h === 'post', (h) => h === 'postseason'])
+  };
+
+  if (col.wrestler === -1 || col.date === -1 || col.wl === -1) {
+    return {
+      error:
+        'Could not detect required columns (Date, Wrestler, W/L). Detected headers: [' +
+        rows[0].filter(Boolean).join(' | ') +
+        ']'
+    };
+  }
+
+  const parsedBouts = [];
+  const eventMap = new Map();
+  const seasonSet = new Set();
+  const wrestlerSet = new Set();
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const wrestlerRaw = (r[col.wrestler] || '').trim();
+    const rawDate = (r[col.date] || '').trim();
+    if (!wrestlerRaw || !rawDate) continue;
+
+    const seasonId =
+      col.season !== -1 && r[col.season]
+        ? String(r[col.season]).trim()
+        : deriveSeasonFromDate(rawDate, defaultSeason);
+    const isoDate = normalizeScheduleDate(rawDate, seasonId);
+    const rawEventOrOpp = col.eventOrOpp !== -1 ? (r[col.eventOrOpp] || '').trim() : 'Unknown Event';
+    const rawType = col.eventType !== -1 ? (r[col.eventType] || '').trim().toLowerCase() : '';
+    const isDual = rawType.startsWith('d');
+    const eventType = isDual ? 'dual' : 'tournament';
+
+    const weight = col.weight !== -1 ? normalizeWeightValue(r[col.weight]) : '125';
+    const rawWl = (r[col.wl] || '').trim().toUpperCase();
+    const result = rawWl.startsWith('W') ? 'W' : rawWl.startsWith('L') ? 'L' : 'BYE';
+    const method = col.method !== -1 ? normalizeHistoricalMethod(r[col.method]) : 'DEC';
+
+    const scForVal = col.scFor !== -1 && r[col.scFor] !== '' ? Number(r[col.scFor]) : null;
+    const scAgVal = col.scAg !== -1 && r[col.scAg] !== '' ? Number(r[col.scAg]) : null;
+    const hasValidScore =
+      scForVal != null && scAgVal != null && !Number.isNaN(scForVal) && !Number.isNaN(scAgVal);
+    const winnerScore = hasValidScore ? Math.max(scForVal, scAgVal) : null;
+    const loserScore = hasValidScore ? Math.min(scForVal, scAgVal) : null;
+    const scorePart = hasValidScore ? `${winnerScore}-${loserScore}` : '';
+
+    let durationSec = null;
+    let timeStr = '';
+    if (col.min !== -1 || col.sec !== -1) {
+      const mVal = col.min !== -1 && r[col.min] !== '' ? Number(r[col.min]) : 0;
+      const sVal = col.sec !== -1 && r[col.sec] !== '' ? Number(r[col.sec]) : 0;
+      if (!Number.isNaN(mVal) && !Number.isNaN(sVal) && (mVal > 0 || sVal > 0)) {
+        durationSec = mVal * 60 + sVal;
+        timeStr = `${mVal}:${String(sVal).padStart(2, '0')}`;
+      }
+    } else if (col.time !== -1 && r[col.time]) {
+      timeStr = String(r[col.time]).trim();
+      durationSec = parseTimeToSec(timeStr);
+    }
+
+    let scoreDetail = method;
+    if (method === 'FALL') scoreDetail = timeStr ? `FALL ${timeStr}` : 'FALL';
+    else if (method === 'TF') {
+      const lbl = [scorePart, timeStr].filter(Boolean).join(' ');
+      scoreDetail = lbl ? `TF ${lbl}` : 'TF';
+    } else if (method === 'MD') scoreDetail = scorePart ? `MD ${scorePart}` : 'MD';
+    else if (method === 'DEC') scoreDetail = scorePart ? `DEC ${scorePart}` : 'DEC';
+    else if (method === 'FOR') scoreDetail = 'FOR';
+    else if (method === 'M-FOR') scoreDetail = 'M FOR';
+    else if (method === 'DEF') scoreDetail = timeStr ? `DEF ${timeStr}` : 'DEF';
+
+    const identity = resolveAthleteIdentity(wrestlerRaw, allRoster);
+    const canonicalName = identity.athlete?.name || wrestlerRaw;
+    const athleteId = identity.athlete?.id || slugifyId('wrestler', canonicalName);
+
+    const isConf =
+      col.isConf !== -1 && ['y', 'yes', 'true', '1', 'cc'].includes(String(r[col.isConf] || '').toLowerCase());
+    const isPost =
+      col.isPost !== -1 && ['y', 'yes', 'true', '1', 'post'].includes(String(r[col.isPost] || '').toLowerCase());
+
+    const compKey = `${seasonId}__${isoDate}__${slugifyId('ev', rawEventOrOpp)}__${eventType}`;
+    if (!eventMap.has(compKey)) {
+      eventMap.set(compKey, {
+        key: compKey,
+        seasonId,
+        date: isoDate,
+        name: rawEventOrOpp,
+        eventType,
+        isConference: isConf,
+        isPostseason: isPost,
+        boutCount: 0,
+        teamPtsFor: 0,
+        teamPtsAgainst: 0
+      });
+    }
+    const ev = eventMap.get(compKey);
+    ev.boutCount++;
+
+    const teamPts = isDual ? getDualTeamPointsForMethod(method) : 0;
+    const teamPtsFor = isDual && result === 'W' ? teamPts : 0;
+    const teamPtsAgainst = isDual && result === 'L' ? teamPts : 0;
+    ev.teamPtsFor += teamPtsFor;
+    ev.teamPtsAgainst += teamPtsAgainst;
+
+    const oppName =
+      col.oppWrestler !== -1 && r[col.oppWrestler]
+        ? String(r[col.oppWrestler]).trim()
+        : isDual
+        ? `${rawEventOrOpp} Opponent`
+        : 'Unknown';
+
+    seasonSet.add(seasonId);
+    wrestlerSet.add(canonicalName);
+
+    parsedBouts.push({
+      compKey,
+      seasonId,
+      date: isoDate,
+      competitionName: rawEventOrOpp,
+      eventType,
+      weight,
+      round: col.round !== -1 && r[col.round] ? String(r[col.round]).trim() : isDual ? 'Dual' : 'Tournament',
+      roundOrder: i,
+      boutOrder: i,
+      athleteId,
+      wrestlerName: canonicalName,
+      identityStatus: identity.matchType,
+      opponentName: oppName,
+      opponentSchool: isDual ? rawEventOrOpp : '',
+      result,
+      method,
+      scoreDetail,
+      winnerScore,
+      loserScore,
+      durationSec,
+      teamPtsFor,
+      teamPtsAgainst,
+      isExhibition: false
+    });
+  }
+
+  if (!parsedBouts.length) {
+    return { error: 'No valid historical bout rows could be parsed.' };
+  }
+
+  return {
+    bouts: parsedBouts,
+    events: Array.from(eventMap.values()).sort(compareEventsChronological),
+    seasons: Array.from(seasonSet).sort(),
+    wrestlerCount: wrestlerSet.size
+  };
+}
+
+// ============================================================================
 // 3. MAIN WRESTLING COMMAND CENTER APP (DEFAULT EXPORT)
 // ============================================================================
 export default function App() {
@@ -2844,57 +3051,50 @@ export default function App() {
     }
   }
 
-  // --- Phase 2C: Enrich Existing Tournament Bouts with TrackWrestling Score Sheet Telemetry ---
+  // --- Phase 2B: Enrich Saved Tournament Bouts with TrackWrestling Print Score Sheet ---
   async function enrichTournamentBoutsWithTrack({ competition, matchedPairs }) {
+    if (!competition || !Array.isArray(matchedPairs)) return;
     const validPairs = matchedPairs.filter((p) => p.matchedBout);
     if (!validPairs.length) return;
 
     const batch = writeBatch(db);
-    const updatesById = new Map();
+    const updatedMap = new Map();
 
     for (const pair of validPairs) {
+      const target = pair.matchedBout;
       const updated = {
-        ...pair.matchedBout,
-        td: pair.td,
-        rv: pair.rv,
-        esc: pair.esc,
-        nf: pair.nf,
-        trackEnriched: true
+        ...target,
+        td: Number(pair.td || 0),
+        rv: Number(pair.rv || 0),
+        esc: Number(pair.esc || 0),
+        nf: Number(pair.nf || 0)
       };
-      updatesById.set(updated.id, updated);
-      batch.set(doc(db, BOUTS_COLLECTION, updated.id), updated, { merge: true });
+      updatedMap.set(target.id, updated);
+      batch.set(
+        doc(db, BOUTS_COLLECTION, target.id),
+        { td: updated.td, rv: updated.rv, esc: updated.esc, nf: updated.nf },
+        { merge: true }
+      );
     }
 
-    const updatedComp = {
-      ...competition,
-      trackTourneyEnriched: true
-    };
-    batch.set(doc(db, COMP_COLLECTION, competition.id), updatedComp, { merge: true });
-
-    const nextBouts = bouts.map((b) => updatesById.get(b.id) || b);
-    const nextComps = [...competitions.filter((c) => c.id !== competition.id), updatedComp].sort(
-      (a, b) => (a.date || '').localeCompare(b.date || '')
-    );
-
+    const nextBouts = bouts.map((b) => updatedMap.get(b.id) || b);
     setBouts(nextBouts);
-    setCompetitions(nextComps);
     localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
 
     try {
       await batch.commit();
       setCloudStatus('synced');
       setStatusBanner(
-        `Merged TrackWrestling scoring telemetry (TD/R/E/NF) onto ${validPairs.length} bouts in ${competition.name}.`
+        `Enriched ${validPairs.length} bout(s) for ${competition.name} with TD/R/E/NF telemetry.`
       );
     } catch (err) {
-      console.error('[mwrest] Track tournament enrich error:', err);
+      console.error('[mwrest] Track enrichment error:', err);
       setCloudStatus('error');
-      setStatusBanner(`Merged locally (Firestore error: ${err?.message})`);
+      setStatusBanner(`Enriched locally (Firestore error: ${err?.message})`);
     }
   }
 
-  // --- Phase 2B: Save TrackWrestling Dual Print Score Sheet Bouts ---
+  // --- Phase 2C: Save TrackWrestling Dual Print Score Sheet / Box Score Bouts ---
   async function saveTrackDualBouts({
     competition,
     parsedBouts,
@@ -2906,7 +3106,9 @@ export default function App() {
     tiebreakerWinner = '',
     tiebreakerCriterion = ''
   }) {
-    const priorForDual = bouts.filter((b) => b.competitionId === competition.id);
+    const priorForDual = bouts.filter(
+      (b) => b.competitionId === competition.id && b.source === 'track_dual'
+    );
     const batch = writeBatch(db);
 
     for (const old of priorForDual) {
@@ -2914,7 +3116,7 @@ export default function App() {
     }
 
     const createdBouts = parsedBouts.map((b, idx) => {
-      const boutId = `bout_${competition.id}_${b.isExhibition ? 'exh_' : ''}${b.weight}_${idx + 1}`;
+      const boutId = `bout_${competition.id}_${b.weight}_${b.athleteId}_${idx + 1}`;
       const docObj = {
         id: boutId,
         seasonId: competition.seasonId,
@@ -2926,11 +3128,11 @@ export default function App() {
         eventOrder: competition.eventOrder != null ? Number(competition.eventOrder) : 999,
         eventType: 'dual',
         source: 'track_dual',
-        boutOrder: b.boutOrder,
+        boutOrder: b.boutOrder || idx + 1,
         weight: b.weight,
         isExhibition: Boolean(b.isExhibition),
-        round: b.round,
-        roundOrder: b.roundOrder,
+        round: b.round || (b.isExhibition ? 'Extra Match (Exh.)' : 'Dual'),
+        roundOrder: b.roundOrder || idx + 1,
         athleteId: b.athleteId,
         wrestlerName: b.wrestlerName,
         opponentName: b.opponentName,
@@ -2941,8 +3143,8 @@ export default function App() {
         winnerScore: b.winnerScore,
         loserScore: b.loserScore,
         durationSec: b.durationSec,
-        teamPtsFor: b.teamPtsFor,
-        teamPtsAgainst: b.teamPtsAgainst,
+        teamPtsFor: b.isExhibition ? 0 : Number(b.teamPtsFor || 0),
+        teamPtsAgainst: b.isExhibition ? 0 : Number(b.teamPtsAgainst || 0),
         td: b.td || 0,
         rv: b.rv || 0,
         esc: b.esc || 0,
@@ -2957,18 +3159,18 @@ export default function App() {
       ...competition,
       teamScoreUs,
       teamScoreOpp,
-      teamDeductionUs: Number(teamDeductionUs) || 0,
-      teamDeductionOpp: Number(teamDeductionOpp) || 0,
-      teamDeductionNote: String(teamDeductionNote || '').trim(),
-      tiebreakerWinner: tiebreakerWinner || '',
-      tiebreakerCriterion: tiebreakerCriterion || '',
-      trackDualImported: true,
+      teamDeductionUs,
+      teamDeductionOpp,
+      teamDeductionNote,
+      tiebreakerWinner,
+      tiebreakerCriterion,
+      dualImported: true,
       boutCount: createdBouts.length
     };
     batch.set(doc(db, COMP_COLLECTION, competition.id), updatedComp, { merge: true });
 
     const nextBouts = [
-      ...bouts.filter((b) => b.competitionId !== competition.id),
+      ...bouts.filter((b) => !(b.competitionId === competition.id && b.source === 'track_dual')),
       ...createdBouts
     ];
     const nextComps = [...competitions.filter((c) => c.id !== competition.id), updatedComp].sort(
@@ -2990,6 +3192,189 @@ export default function App() {
       console.error('[mwrest] Track dual save error:', err);
       setCloudStatus('error');
       setStatusBanner(`Saved locally (Firestore error: ${err?.message})`);
+    }
+  }
+
+  // --- Phase 2D: Commit Bulk Historical Results (Chunked Firestore Batches of 400) ---
+  async function commitHistoricalBoutsBulk(parsedData) {
+    if (!parsedData || !parsedData.bouts?.length) return;
+
+    const seasonMap = new Map(seasons.map((s) => [s.seasonId, s]));
+    const rosterMap = new Map(roster.map((r) => [r.id, r]));
+    const seriesMap = new Map(eventSeries.map((s) => [s.id, s]));
+    const compMap = new Map(competitions.map((c) => [c.id, c]));
+
+    const ops = [];
+
+    for (const sId of parsedData.seasons) {
+      if (!seasonMap.has(sId)) {
+        const startYear = Number(String(sId).slice(0, 4)) || 2020;
+        const newSeason = {
+          seasonId: sId,
+          label: sId,
+          tdPoints: startYear >= 2023 ? 3 : 2,
+          weightClasses: WEIGHT_CLASSES,
+          isActive: false
+        };
+        seasonMap.set(sId, newSeason);
+        ops.push({ col: SEASONS_COLLECTION, id: sId, data: newSeason });
+      }
+    }
+
+    const compKeyToDoc = new Map();
+    for (const ev of parsedData.events) {
+      const resolvedSeries = resolveCanonicalEventSeries(
+        ev.name,
+        ev.eventType,
+        Array.from(seriesMap.values())
+      );
+      let targetSeries = resolvedSeries.series;
+      if (!targetSeries) {
+        const cleanTitle = resolvedSeries.canonicalTitle || ev.name;
+        const sId = slugifyId('series', cleanTitle);
+        targetSeries = {
+          id: sId,
+          title: cleanTitle,
+          eventType: ev.eventType,
+          aliases: Array.from(new Set([cleanTitle, ev.name].filter(Boolean)))
+        };
+        seriesMap.set(sId, targetSeries);
+        ops.push({ col: EVENTS_COLLECTION, id: sId, data: targetSeries });
+      }
+
+      const compId = slugifyId('comp', `${ev.seasonId}_${ev.date}_${ev.name}`);
+      const prevComp = compMap.get(compId) || {};
+      const nextComp = {
+        ...prevComp,
+        id: compId,
+        seasonId: ev.seasonId,
+        date: ev.date,
+        name: ev.name,
+        eventType: ev.eventType,
+        locationType: prevComp.locationType || (ev.eventType === 'dual' ? 'home' : 'neutral'),
+        venue: prevComp.venue || '',
+        isConference: Boolean(ev.isConference || prevComp.isConference),
+        isPostseason: Boolean(ev.isPostseason || prevComp.isPostseason),
+        canonicalEventId: targetSeries.id,
+        canonicalEventTitle: targetSeries.title,
+        teamScoreUs: ev.eventType === 'dual' ? ev.teamPtsFor : prevComp.teamScoreUs ?? null,
+        teamScoreOpp: ev.eventType === 'dual' ? ev.teamPtsAgainst : prevComp.teamScoreOpp ?? null,
+        historicalImported: true,
+        boutCount: ev.boutCount
+      };
+      compMap.set(compId, nextComp);
+      compKeyToDoc.set(ev.key, nextComp);
+      ops.push({ col: COMP_COLLECTION, id: compId, data: nextComp });
+    }
+
+    const newBoutDocs = [];
+    parsedData.bouts.forEach((b, idx) => {
+      const comp = compKeyToDoc.get(b.compKey);
+      if (!comp) return;
+
+      const prevAth = rosterMap.get(b.athleteId) || {};
+      const { firstName, lastName } = splitFirstLastName(b.wrestlerName);
+      const nextAth = {
+        ...prevAth,
+        id: b.athleteId,
+        name: prevAth.name || b.wrestlerName,
+        firstName: prevAth.firstName || firstName,
+        lastName: prevAth.lastName || lastName,
+        weight: prevAth.weight || b.weight,
+        seasons: Array.from(new Set([...(prevAth.seasons || []), b.seasonId])),
+        seasonMeta: {
+          ...(prevAth.seasonMeta || {}),
+          [b.seasonId]: {
+            weight: prevAth.seasonMeta?.[b.seasonId]?.weight || b.weight,
+            classYear: prevAth.seasonMeta?.[b.seasonId]?.classYear || ''
+          }
+        },
+        aliases: Array.from(new Set([...(prevAth.aliases || []), ...generateAliases(b.wrestlerName)]))
+      };
+      rosterMap.set(b.athleteId, nextAth);
+
+      const boutId = `bout_hist_${comp.id}_${b.athleteId}_${b.weight}_${idx + 1}`;
+      const boutDoc = {
+        id: boutId,
+        seasonId: b.seasonId,
+        competitionId: comp.id,
+        competitionName: comp.name,
+        canonicalEventId: comp.canonicalEventId || '',
+        canonicalEventTitle: comp.canonicalEventTitle || comp.name,
+        date: b.date,
+        eventOrder: comp.eventOrder != null ? Number(comp.eventOrder) : 999,
+        eventType: b.eventType,
+        source: 'historical_bulk',
+        weight: b.weight,
+        isExhibition: false,
+        round: b.round,
+        roundOrder: b.roundOrder,
+        boutOrder: b.boutOrder,
+        athleteId: b.athleteId,
+        wrestlerName: b.wrestlerName,
+        opponentName: b.opponentName,
+        opponentSchool: b.opponentSchool,
+        result: b.result,
+        method: b.method,
+        scoreDetail: b.scoreDetail,
+        winnerScore: b.winnerScore,
+        loserScore: b.loserScore,
+        durationSec: b.durationSec,
+        teamPtsFor: b.teamPtsFor,
+        teamPtsAgainst: b.teamPtsAgainst,
+        td: 0,
+        rv: 0,
+        esc: 0,
+        nf: 0
+      };
+      newBoutDocs.push(boutDoc);
+      ops.push({ col: BOUTS_COLLECTION, id: boutId, data: boutDoc });
+    });
+
+    rosterMap.forEach((ath, id) => {
+      if (parsedData.bouts.some((b) => b.athleteId === id)) {
+        ops.push({ col: ROSTER_COLLECTION, id, data: ath });
+      }
+    });
+
+    const nextSeasons = Array.from(seasonMap.values()).sort((a, b) =>
+      (b.seasonId || '').localeCompare(a.seasonId || '')
+    );
+    const nextRoster = Array.from(rosterMap.values());
+    const nextSeries = Array.from(seriesMap.values()).sort((a, b) =>
+      String(a.title || '').localeCompare(String(b.title || ''))
+    );
+    const nextComps = Array.from(compMap.values()).sort(compareEventsChronological);
+    const nextBouts = [...bouts, ...newBoutDocs];
+
+    setSeasons(nextSeasons);
+    setRoster(nextRoster);
+    setEventSeries(nextSeries);
+    setCompetitions(nextComps);
+    setBouts(nextBouts);
+    localStorage.setItem(LS_KEYS.seasons, JSON.stringify(nextSeasons));
+    localStorage.setItem(LS_KEYS.roster, JSON.stringify(nextRoster));
+    localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeries));
+    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+
+    try {
+      const CHUNK = 400;
+      for (let i = 0; i < ops.length; i += CHUNK) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + CHUNK).forEach((op) => {
+          batch.set(doc(db, op.col, op.id), op.data, { merge: true });
+        });
+        await batch.commit();
+      }
+      setCloudStatus('synced');
+      setStatusBanner(
+        `Imported ${newBoutDocs.length} historical bouts across ${parsedData.events.length} events and ${parsedData.seasons.length} season(s).`
+      );
+    } catch (err) {
+      console.error('[mwrest] Historical bulk commit error:', err);
+      setCloudStatus('error');
+      setStatusBanner(`Historical import saved locally (Firestore error: ${err?.message})`);
     }
   }
 
@@ -3290,6 +3675,7 @@ export default function App() {
             onSaveFloTournament={saveFloTournamentBouts}
             onEnrichTournamentTrack={enrichTournamentBoutsWithTrack}
             onSaveTrackDual={saveTrackDualBouts}
+            onCommitHistoricalBulk={commitHistoricalBoutsBulk}
             onGoToSchedule={() => {
               setMasterSection('schedule');
               setActivePillar('master');
@@ -8187,9 +8573,12 @@ function MatchIngestionSection({
   onSaveFloTournament,
   onEnrichTournamentTrack,
   onSaveTrackDual,
+  onCommitHistoricalBulk,
   onGoToSchedule
 }) {
   const [ingestMode, setIngestMode] = useState('dual');
+  const [histRawText, setHistRawText] = useState('');
+  const [histSaving, setHistSaving] = useState(false);
 
   const duals = useMemo(
     () => seasonComps.filter((c) => c.eventType === 'dual'),
@@ -8477,6 +8866,29 @@ function MatchIngestionSection({
     }
   }
 
+  const parsedHistPreview = useMemo(() => {
+    if (!histRawText.trim()) return null;
+    try {
+      return parseHistoricalBoutsBulk(histRawText, {
+        allRoster,
+        defaultSeason: selectedSeason
+      });
+    } catch (err) {
+      return { error: err?.message || 'Unable to parse historical spreadsheet.' };
+    }
+  }, [histRawText, allRoster, selectedSeason]);
+
+  async function handleCommitHistorical() {
+    if (!parsedHistPreview || parsedHistPreview.error || !parsedHistPreview.bouts.length) return;
+    setHistSaving(true);
+    try {
+      await onCommitHistoricalBulk?.(parsedHistPreview);
+      setHistRawText('');
+    } finally {
+      setHistSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
       {/* TOP BAR: INGESTION MODE TABS + SEASON SELECTOR */}
@@ -8507,6 +8919,19 @@ function MatchIngestionSection({
             {renderLucideIcon(FileSpreadsheet, 'h-4 w-4')}
             Tournament (Flo CSV / Track Summary)
           </button>
+
+          <button
+            type="button"
+            onClick={() => setIngestMode('historical')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold border transition cursor-pointer ${
+              ingestMode === 'historical'
+                ? 'bg-red-900 text-white border-red-900'
+                : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+            }`}
+          >
+            {renderLucideIcon(Database, 'h-4 w-4')}
+            Historical Mass Import (CSV / TSV)
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -8528,7 +8953,130 @@ function MatchIngestionSection({
       {/* ================================================================= */}
       {/* MODE 1: TRACKWRESTLING DUAL PRINT SCORE SHEET                     */}
       {/* ================================================================= */}
-      {ingestMode === 'dual' ? (
+      {ingestMode === 'historical' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                Historical Results Mass Importer
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                Paste directly from Excel/Google Sheets or upload a CSV/TSV file matching your
+                historical format:
+              </p>
+            </div>
+            <div className="bg-slate-900 text-amber-300 rounded-md px-2.5 py-2 text-[11px] font-mono overflow-x-auto whitespace-nowrap">
+              Date &rarr; Opponent &rarr; Wrestler &rarr; Wt Class &rarr; Event &rarr; W/L &rarr;
+              Dec &rarr; Sc For &rarr; Sc Ag &rarr; Min &rarr; Sec
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Upload .CSV / .TSV File
+              </label>
+              <input
+                type="file"
+                accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = (ev) => setHistRawText(String(ev.target?.result || ''));
+                  reader.readAsText(file);
+                }}
+                className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-bold file:bg-red-900 file:text-white hover:file:bg-red-800 cursor-pointer"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Or Paste Rows Here
+              </label>
+              <textarea
+                rows={10}
+                value={histRawText}
+                onChange={(e) => setHistRawText(e.target.value)}
+                placeholder={
+                  'Date\tOpponent\tWrestler\tWt Class\tEvent\tW/L\tDec\tSc For\tSc Ag\tMin\tSec\n2011-11-05\tMonarch Invitational\tAbe Evans\t125\tTourn\tW\tFall\t\t\t1\t39\n2011-11-09\tScranton\tAbe Evans\t125\tDual\tW\tFall\t\t\t1\t47'
+                }
+                className="w-full rounded-md border border-slate-300 px-2.5 py-2 text-[11px] font-mono whitespace-pre overflow-x-auto"
+              />
+            </div>
+            {parsedHistPreview?.error && (
+              <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-md p-2.5 text-xs">
+                {parsedHistPreview.error}
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={
+                histSaving ||
+                !parsedHistPreview ||
+                Boolean(parsedHistPreview.error) ||
+                !parsedHistPreview.bouts.length
+              }
+              onClick={handleCommitHistorical}
+              className="w-full bg-red-900 hover:bg-red-800 disabled:opacity-40 text-white font-bold text-xs py-2.5 rounded-md transition cursor-pointer"
+            >
+              {histSaving
+                ? 'Importing to Firestore (Chunked Batches)...'
+                : `Import ${parsedHistPreview?.bouts?.length || 0} Bouts Across ${
+                    parsedHistPreview?.events?.length || 0
+                  } Events`}
+            </button>
+          </div>
+
+          <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+            {parsedHistPreview && !parsedHistPreview.error ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                      Preview: {parsedHistPreview.bouts.length} Bouts &bull;{' '}
+                      {parsedHistPreview.events.length} Events
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Seasons: {parsedHistPreview.seasons.join(', ')} &bull;{' '}
+                      {parsedHistPreview.wrestlerCount} Wrestlers Detected
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto max-h-96">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 uppercase text-slate-500 sticky top-0 bg-white">
+                        <th className="py-2 px-2 text-left">Season</th>
+                        <th className="py-2 px-2 text-left">Date</th>
+                        <th className="py-2 px-2 text-left">Event / Opponent</th>
+                        <th className="py-2 px-2 text-center">Type</th>
+                        <th className="py-2 px-2 text-center">Bouts</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {parsedHistPreview.events.map((ev) => (
+                        <tr key={ev.key} className="hover:bg-slate-50">
+                          <td className="py-1.5 px-2 font-mono text-slate-600">{ev.seasonId}</td>
+                          <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">{ev.date}</td>
+                          <td className="py-1.5 px-2 font-bold text-slate-900">{ev.name}</td>
+                          <td className="py-1.5 px-2 text-center">
+                            {ev.eventType === 'dual' ? 'Dual' : 'Tourn'}
+                          </td>
+                          <td className="py-1.5 px-2 text-center font-bold text-red-900">
+                            {ev.boutCount}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <div className="border border-dashed border-slate-300 rounded-lg p-8 text-center text-xs text-slate-500">
+                Upload or paste your historical spreadsheet on the left to preview detected
+                seasons, events, and bout counts before committing.
+              </div>
+            )}
+          </div>
+        </div>
+      ) : ingestMode === 'dual' ? (
         duals.length === 0 ? (
           <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-3">
             <div className="flex items-center gap-2 text-red-900 font-bold text-sm">
