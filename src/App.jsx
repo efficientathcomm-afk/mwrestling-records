@@ -3378,6 +3378,154 @@ export default function App() {
     }
   }
 
+  // Helper: recalculate and persist a dual's team score after any bout edit/delete
+  async function recalculateAndSaveDualScore(comp, remainingBouts, batch) {
+    if (!comp || comp.eventType !== 'dual') return comp;
+    const varsity = remainingBouts.filter((b) => !b.isExhibition);
+    const dedUs = Number(comp.teamDeductionUs || 0);
+    const dedOpp = Number(comp.teamDeductionOpp || 0);
+    const tbUs = comp.tiebreakerWinner === 'us' ? 1 : 0;
+    const tbOpp = comp.tiebreakerWinner === 'opp' ? 1 : 0;
+
+    const rawUs = varsity.reduce((sum, b) => sum + Number(b.teamPtsFor || 0), 0);
+    const rawOpp = varsity.reduce((sum, b) => sum + Number(b.teamPtsAgainst || 0), 0);
+    const nextUs = Math.max(0, rawUs - dedUs) + tbUs;
+    const nextOpp = Math.max(0, rawOpp - dedOpp) + tbOpp;
+
+    const updatedComp = {
+      ...comp,
+      teamScoreUs: nextUs,
+      teamScoreOpp: nextOpp,
+      boutCount: remainingBouts.length
+    };
+    batch.set(doc(db, COMP_COLLECTION, comp.id), updatedComp, { merge: true });
+    return updatedComp;
+  }
+
+  // Toggle a single bout between Varsity and Exhibition (*)
+  async function toggleBoutExhibition(boutId) {
+    const target = bouts.find((b) => b.id === boutId);
+    if (!target) return;
+    const nextExh = !target.isExhibition;
+    const pts = nextExh ? 0 : getDualTeamPointsForMethod(target.method);
+    const updatedBout = {
+      ...target,
+      isExhibition: nextExh,
+      round: nextExh ? 'Extra Match (Exh.)' : target.eventType === 'dual' ? 'Dual' : target.round,
+      teamPtsFor: target.result === 'W' ? pts : 0,
+      teamPtsAgainst: target.result === 'L' ? pts : 0
+    };
+
+    const nextBouts = bouts.map((b) => (b.id === boutId ? updatedBout : b));
+    const batch = writeBatch(db);
+    batch.set(doc(db, BOUTS_COLLECTION, boutId), updatedBout, { merge: true });
+
+    const comp = competitions.find((c) => c.id === target.competitionId);
+    const compBouts = nextBouts.filter((b) => b.competitionId === target.competitionId);
+    const updatedComp = await recalculateAndSaveDualScore(comp, compBouts, batch);
+
+    setBouts(nextBouts);
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    if (updatedComp) {
+      const nextComps = [...competitions.filter((c) => c.id !== updatedComp.id), updatedComp].sort(
+        compareEventsChronological
+      );
+      setCompetitions(nextComps);
+      localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    }
+
+    try {
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(
+        `Marked ${target.wrestlerName} (${target.weight}) as ${nextExh ? 'Exhibition (*)' : 'Varsity'}.`
+      );
+    } catch (err) {
+      console.error('[mwrest] Toggle exhibition error:', err);
+      setCloudStatus('error');
+    }
+  }
+
+  // Delete a single bout from an event
+  async function deleteSingleBout(boutId) {
+    const target = bouts.find((b) => b.id === boutId);
+    if (!target) return;
+    const nextBouts = bouts.filter((b) => b.id !== boutId);
+    const batch = writeBatch(db);
+    batch.delete(doc(db, BOUTS_COLLECTION, boutId));
+
+    const comp = competitions.find((c) => c.id === target.competitionId);
+    const compBouts = nextBouts.filter((b) => b.competitionId === target.competitionId);
+    const updatedComp = await recalculateAndSaveDualScore(comp, compBouts, batch);
+
+    setBouts(nextBouts);
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    if (updatedComp) {
+      const nextComps = [...competitions.filter((c) => c.id !== updatedComp.id), updatedComp].sort(
+        compareEventsChronological
+      );
+      setCompetitions(nextComps);
+      localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    }
+
+    try {
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(`Deleted bout: ${target.wrestlerName} (${target.weight}).`);
+    } catch (err) {
+      console.error('[mwrest] Delete bout error:', err);
+      setCloudStatus('error');
+    }
+  }
+
+  // Remove all exact duplicate bouts for a given competitionId
+  async function removeDuplicateBoutsForComp(competitionId) {
+    const compBouts = bouts.filter((b) => b.competitionId === competitionId);
+    const seen = new Set();
+    const dupIds = [];
+
+    for (const b of compBouts) {
+      const sig = `${b.weight}__${b.athleteId || b.wrestlerName}__${b.result}__${String(
+        b.scoreDetail || ''
+      ).toLowerCase()}`;
+      if (seen.has(sig)) dupIds.push(b.id);
+      else seen.add(sig);
+    }
+
+    if (!dupIds.length) {
+      setStatusBanner('No duplicate bouts found for this event.');
+      return;
+    }
+
+    const dupSet = new Set(dupIds);
+    const nextBouts = bouts.filter((b) => !dupSet.has(b.id));
+    const batch = writeBatch(db);
+    dupIds.forEach((id) => batch.delete(doc(db, BOUTS_COLLECTION, id)));
+
+    const comp = competitions.find((c) => c.id === competitionId);
+    const remainingForComp = nextBouts.filter((b) => b.competitionId === competitionId);
+    const updatedComp = await recalculateAndSaveDualScore(comp, remainingForComp, batch);
+
+    setBouts(nextBouts);
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    if (updatedComp) {
+      const nextComps = [...competitions.filter((c) => c.id !== updatedComp.id), updatedComp].sort(
+        compareEventsChronological
+      );
+      setCompetitions(nextComps);
+      localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    }
+
+    try {
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(`Removed ${dupIds.length} duplicate bout(s).`);
+    } catch (err) {
+      console.error('[mwrest] Dedupe error:', err);
+      setCloudStatus('error');
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
       {/* =================================================================== */}
@@ -3689,6 +3837,9 @@ export default function App() {
             seasonComps={seasonComps}
             allBouts={bouts}
             onNotify={setStatusBanner}
+            onToggleBoutExhibition={toggleBoutExhibition}
+            onDeleteBout={deleteSingleBout}
+            onRemoveDuplicates={removeDuplicateBoutsForComp}
           />
         ) : activePillar === 'stats' ? (
           <SeasonCareerCompilerSection
@@ -4380,7 +4531,10 @@ function EventBoxScoresSection({
   setSelectedSeason,
   seasonComps,
   allBouts,
-  onNotify
+  onNotify,
+  onToggleBoutExhibition,
+  onDeleteBout,
+  onRemoveDuplicates
 }) {
   const [selectedCompId, setSelectedCompId] = useState('');
   const [expandedBoutIds, setExpandedBoutIds] = useState({});
@@ -4591,6 +4745,27 @@ function EventBoxScoresSection({
                 </button>
               </>
             )}
+
+            {(() => {
+              const seen = new Set();
+              let dupCount = 0;
+              for (const b of eventBouts) {
+                const sig = `${b.weight}__${b.athleteId || b.wrestlerName}__${b.result}__${String(
+                  b.scoreDetail || ''
+                ).toLowerCase()}`;
+                if (seen.has(sig)) dupCount++;
+                else seen.add(sig);
+              }
+              return dupCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => onRemoveDuplicates?.(activeComp.id)}
+                  className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-2 rounded-md cursor-pointer"
+                >
+                  Remove {dupCount} Duplicate{dupCount === 1 ? '' : 's'}
+                </button>
+              ) : null;
+            })()}
 
             <button
               type="button"
@@ -4955,6 +5130,7 @@ function EventBoxScoresSection({
                       <th className="py-2.5 px-3 text-left w-36">Decision</th>
                       <th className="py-2.5 px-3 text-center w-14">{leftSide.code}</th>
                       <th className="py-2.5 px-3 text-center w-14">{rightSide.code}</th>
+                      <th className="py-2.5 px-2 text-right w-24">Edit</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -4997,10 +5173,30 @@ function EventBoxScoresSection({
                             </td>
                             <td className="py-2.5 px-3 text-center font-extrabold">{leftRun}</td>
                             <td className="py-2.5 px-3 text-center font-extrabold">{rightRun}</td>
+                            <td
+                              className="py-2 px-2 text-right whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onToggleBoutExhibition?.(b.id)}
+                                className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 mr-1.5 cursor-pointer"
+                              >
+                                {b.isExhibition ? 'Varsity' : 'Exh'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteBout?.(b.id)}
+                                title="Delete bout"
+                                className="text-rose-700 hover:text-rose-900 p-0.5 rounded hover:bg-rose-50 cursor-pointer"
+                              >
+                                {renderLucideIcon(Trash2, 'h-3.5 w-3.5 inline')}
+                              </button>
+                            </td>
                           </tr>
                           {isOpen && (
                             <tr className="bg-slate-50">
-                              <td colSpan={6} className="px-4 py-3">
+                              <td colSpan={7} className="px-4 py-3">
                                 {renderLivePeriodTable(b)}
                               </td>
                             </tr>
@@ -5089,10 +5285,30 @@ function EventBoxScoresSection({
                               <td className="py-2.5 px-3 font-mono font-bold text-[#002F6C] w-36">
                                 {b.scoreDetail}
                               </td>
+                              <td
+                                className="py-2 px-2 text-right whitespace-nowrap"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleBoutExhibition?.(b.id)}
+                                  className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 mr-1.5 cursor-pointer"
+                                >
+                                  {b.isExhibition ? 'Varsity' : 'Exh'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteBout?.(b.id)}
+                                  title="Delete bout"
+                                  className="text-rose-700 hover:text-rose-900 p-0.5 rounded hover:bg-rose-50 cursor-pointer"
+                                >
+                                  {renderLucideIcon(Trash2, 'h-3.5 w-3.5 inline')}
+                                </button>
+                              </td>
                             </tr>
                             {isOpen && (
                               <tr className="bg-slate-50">
-                                <td colSpan={4} className="px-4 py-3">
+                                <td colSpan={5} className="px-4 py-3">
                                   {renderLivePeriodTable(b)}
                                 </td>
                               </tr>
