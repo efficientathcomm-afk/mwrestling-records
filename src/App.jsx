@@ -3641,10 +3641,10 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-sm sm:text-base font-extrabold tracking-tight leading-tight group-hover:text-amber-300 transition">
-                Gettysburg Wrestling Command Center
+                Gettysburg Men's Wrestling Command Center
               </h1>
               <p className="text-[11px] text-red-200/80 hidden sm:block">
-                Program History and Records &bull; Dual &amp; Tournament SID Analytics
+                Program History and Records
               </p>
             </div>
           </div>
