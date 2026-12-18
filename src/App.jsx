@@ -731,7 +731,7 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
     box.bouts.push(b);
     if (b.result === 'W') box.wins++;
     if (b.result === 'L') box.losses++;
-    const place = inferPlacementFromRound(b.round, b.result);
+    const place = b.placeFinish || inferPlacementFromRound(b.round, b.result);
     if (place) box.placeFinish = place;
   }
 
@@ -1027,7 +1027,7 @@ function parseTrackWrestlingTournamentSummary(rawText, { targetSchool = 'Gettysb
     box.bouts.push(b);
     if (b.result === 'W') box.wins++;
     if (b.result === 'L') box.losses++;
-    const place = inferPlacementFromRound(b.round, b.result);
+    const place = b.placeFinish || inferPlacementFromRound(b.round, b.result);
     if (place) box.placeFinish = place;
   }
 
@@ -3537,6 +3537,46 @@ export default function App() {
     }
   }
  
+  // Update a wrestler's explicit tournament place finish (1st-8th or cleared) across their bouts in that event
+  async function updateAthleteTournamentPlace(competitionId, athleteId, wrestlerName, placeFinish) {
+    if (!competitionId) return;
+    const normalizedPlace = String(placeFinish || '').trim();
+    const targetNameKey = String(wrestlerName || '').trim().toLowerCase();
+    const matchingBouts = bouts.filter((b) => {
+      if (b.competitionId !== competitionId) return false;
+      if (athleteId && b.athleteId) return b.athleteId === athleteId;
+      return String(b.wrestlerName || '').trim().toLowerCase() === targetNameKey;
+    });
+    if (!matchingBouts.length) return;
+
+    const matchingIds = new Set(matchingBouts.map((b) => b.id));
+    const nextBouts = bouts.map((b) =>
+      matchingIds.has(b.id) ? { ...b, placeFinish: normalizedPlace } : b
+    );
+
+    const batch = writeBatch(db);
+    matchingBouts.forEach((b) => {
+      batch.set(doc(db, BOUTS_COLLECTION, b.id), { placeFinish: normalizedPlace }, { merge: true });
+    });
+
+    setBouts(nextBouts);
+    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+
+    try {
+      await batch.commit();
+      setCloudStatus('synced');
+      setStatusBanner(
+        normalizedPlace
+          ? `Saved ${normalizedPlace} place finish for ${wrestlerName}.`
+          : `Cleared place finish for ${wrestlerName}.`
+      );
+    } catch (err) {
+      console.error('[mwrest] Update tournament place error:', err);
+      setCloudStatus('error');
+      setStatusBanner(`Updated locally (Firestore error: ${err?.message})`);
+    }
+  }
+
   // Remove all exact duplicate bouts for a given competitionId
   async function removeDuplicateBoutsForComp(competitionId) {
     const compBouts = bouts.filter((b) => b.competitionId === competitionId);
@@ -3887,6 +3927,8 @@ export default function App() {
             onUpdateBout={updateSingleBout}
             onDeleteBout={deleteSingleBout}
             onRemoveDuplicates={removeDuplicateBoutsForComp}
+            onSaveComp={persistCompetitionItem}
+            onUpdateAthletePlace={updateAthleteTournamentPlace}
             onGoToSchedule={() => {
               setMasterSection('schedule');
               setActivePillar('master');
@@ -4214,7 +4256,7 @@ function buildEnhancedTournamentSidearmHtml(comp, eventBouts) {
         entry.bouts.push(b);
         if (b.result === 'W') entry.wins++;
         if (b.result === 'L') entry.losses++;
-        const pl = inferPlacementFromRound(b.round, b.result);
+        const pl = b.placeFinish || inferPlacementFromRound(b.round, b.result);
         if (pl) entry.placeFinish = pl;
       }
 
@@ -4698,7 +4740,7 @@ function EventBoxScoresSection({
           entry.bouts.push(b);
           if (b.result === 'W') entry.wins++;
           if (b.result === 'L') entry.losses++;
-          const pl = inferPlacementFromRound(b.round, b.result);
+          const pl = b.placeFinish || inferPlacementFromRound(b.round, b.result);
           if (pl) entry.placeFinish = pl;
         }
         const athletes = Array.from(athMap.values())
@@ -6033,9 +6075,13 @@ function SeasonCareerCompilerSection({
     for (const tourney of seasonTourneys) {
       const tBouts = seasonAllBouts.filter((b) => b.competitionId === tourney.id);
       const winners = [];
+      const seenAthleteKeys = new Set();
       for (const b of tBouts) {
-        const place = inferPlacementFromRound(b.round, b.result);
+        const athKey = b.athleteId || b.wrestlerName;
+        if (seenAthleteKeys.has(athKey)) continue;
+        const place = b.placeFinish || inferPlacementFromRound(b.round, b.result);
         if (place) {
+          seenAthleteKeys.add(athKey);
           const profile = rosterLookup.get(b.athleteId);
           winners.push({
             rank: getOrdinalRank(place),
@@ -8786,8 +8832,11 @@ function MatchIngestionSection({
   onSaveTrackDual,
   onCommitHistoricalBulk,
   onToggleBoutExhibition,
+  onUpdateBout,
   onDeleteBout,
   onRemoveDuplicates,
+  onSaveComp,
+  onUpdateAthletePlace,
   onGoToSchedule
 }) {
   const [ingestMode, setIngestMode] = useState('dual');
@@ -8795,6 +8844,68 @@ function MatchIngestionSection({
   const [histSaving, setHistSaving] = useState(false);
   const [editingBout, setEditingBout] = useState(null);
   const [editDurationInput, setEditDurationInput] = useState('');
+  const [editingEvent, setEditingEvent] = useState(null);
+  const [savingEventEdit, setSavingEventEdit] = useState(false);
+
+  function openEditEvent(comp) {
+    if (!comp) return;
+    setEditingEvent({
+      ...comp,
+      name: comp.name || '',
+      date: comp.date || '',
+      eventType: comp.eventType || 'dual',
+      isConference: Boolean(comp.isConference),
+      isPostseason: Boolean(comp.isPostseason),
+      teamScoreUs: comp.teamScoreUs != null ? String(comp.teamScoreUs) : '',
+      teamScoreOpp: comp.teamScoreOpp != null ? String(comp.teamScoreOpp) : '',
+      teamDeductionUs: comp.teamDeductionUs != null ? String(comp.teamDeductionUs) : '0',
+      teamDeductionOpp: comp.teamDeductionOpp != null ? String(comp.teamDeductionOpp) : '0',
+      teamDeductionNote: comp.teamDeductionNote || '',
+      tournamentFinish: comp.tournamentFinish || '',
+      tournamentTeamPts: comp.tournamentTeamPts != null ? String(comp.tournamentTeamPts) : ''
+    });
+  }
+
+  async function handleSaveEditedEvent(e) {
+    e.preventDefault();
+    if (!editingEvent || !onSaveComp) return;
+    setSavingEventEdit(true);
+    try {
+      const nextPayload = {
+        ...editingEvent,
+        date: editingEvent.date || '',
+        eventType: editingEvent.eventType === 'tournament' ? 'tournament' : 'dual',
+        isConference: Boolean(editingEvent.isConference),
+        isPostseason: Boolean(editingEvent.isPostseason),
+        teamScoreUs:
+          editingEvent.teamScoreUs === '' || editingEvent.teamScoreUs == null
+            ? null
+            : Number(editingEvent.teamScoreUs),
+        teamScoreOpp:
+          editingEvent.teamScoreOpp === '' || editingEvent.teamScoreOpp == null
+            ? null
+            : Number(editingEvent.teamScoreOpp),
+        teamDeductionUs: Number(editingEvent.teamDeductionUs) || 0,
+        teamDeductionOpp: Number(editingEvent.teamDeductionOpp) || 0,
+        teamDeductionNote: String(editingEvent.teamDeductionNote || '').trim(),
+        tournamentFinish: String(editingEvent.tournamentFinish || '').trim(),
+        tournamentTeamPts:
+          editingEvent.tournamentTeamPts === '' || editingEvent.tournamentTeamPts == null
+            ? null
+            : Number(editingEvent.tournamentTeamPts)
+      };
+      await onSaveComp(nextPayload);
+      if (editingEvent.id === activeComp?.id) {
+        setTourneyFinish(nextPayload.tournamentFinish);
+        setTourneyTeamPts(
+          nextPayload.tournamentTeamPts != null ? String(nextPayload.tournamentTeamPts) : ''
+        );
+      }
+      setEditingEvent(null);
+    } finally {
+      setSavingEventEdit(false);
+    }
+  }
 
   function openEditBout(b) {
     setEditingBout({
@@ -9187,6 +9298,203 @@ function MatchIngestionSection({
             ))}
           </select>
         </div>
+          {/* EDIT EVENT / SCORE / TEAM FINISH MODAL */}
+  {editingEvent && (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSaveEditedEvent}
+        className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+          <div>
+            <h3 className="text-base font-extrabold text-red-950">
+              {editingEvent.eventType === 'tournament'
+                ? 'Edit Event / Team Finish'
+                : 'Edit Event / Dual Score & Deductions'}
+            </h3>
+            <p className="text-xs text-slate-500">{editingEvent.name}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEditingEvent(null)}
+            className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+          >
+            {renderLucideIcon(X, 'h-4 w-4')}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Date</label>
+            <input
+              type="date"
+              value={editingEvent.date || ''}
+              onChange={(e) => setEditingEvent({ ...editingEvent, date: e.target.value })}
+              className="w-full border border-slate-300 rounded px-2.5 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Event Type</label>
+            <select
+              value={editingEvent.eventType}
+              onChange={(e) => setEditingEvent({ ...editingEvent, eventType: e.target.value })}
+              className="w-full border border-slate-300 rounded px-2.5 py-1.5 bg-white"
+            >
+              <option value="dual">Dual Meet</option>
+              <option value="tournament">Tournament</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 text-xs">
+          <label className="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(editingEvent.isConference)}
+              onChange={(e) =>
+                setEditingEvent({ ...editingEvent, isConference: e.target.checked })
+              }
+              className="rounded border-slate-300 text-red-900"
+            />
+            Conference Event
+          </label>
+          <label className="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(editingEvent.isPostseason)}
+              onChange={(e) =>
+                setEditingEvent({ ...editingEvent, isPostseason: e.target.checked })
+              }
+              className="rounded border-slate-300 text-red-900"
+            />
+            Postseason Event
+          </label>
+        </div>
+
+        {editingEvent.eventType === 'dual' ? (
+          <div className="space-y-3 border-t border-slate-200 pt-3">
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Gettysburg Team Score
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={editingEvent.teamScoreUs}
+                  onChange={(e) =>
+                    setEditingEvent({ ...editingEvent, teamScoreUs: e.target.value })
+                  }
+                  className="w-full border border-slate-300 rounded px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Opponent Team Score</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={editingEvent.teamScoreOpp}
+                  onChange={(e) =>
+                    setEditingEvent({ ...editingEvent, teamScoreOpp: e.target.value })
+                  }
+                  className="w-full border border-slate-300 rounded px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Gettysburg Deduction (pts)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={editingEvent.teamDeductionUs}
+                  onChange={(e) =>
+                    setEditingEvent({ ...editingEvent, teamDeductionUs: e.target.value })
+                  }
+                  className="w-full border border-slate-300 rounded px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Opponent Deduction (pts)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={editingEvent.teamDeductionOpp}
+                  onChange={(e) =>
+                    setEditingEvent({ ...editingEvent, teamDeductionOpp: e.target.value })
+                  }
+                  className="w-full border border-slate-300 rounded px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+            <div className="text-xs">
+              <label className="block font-bold text-slate-700 mb-1">Deduction Notes</label>
+              <input
+                type="text"
+                placeholder="e.g., Unsportsmanlike conduct (157 lbs)"
+                value={editingEvent.teamDeductionNote || ''}
+                onChange={(e) =>
+                  setEditingEvent({ ...editingEvent, teamDeductionNote: e.target.value })
+                }
+                className="w-full border border-slate-300 rounded px-2.5 py-1.5"
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 text-xs border-t border-slate-200 pt-3">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Tournament Finish</label>
+              <input
+                type="text"
+                placeholder="e.g., 3rd of 14"
+                value={editingEvent.tournamentFinish || ''}
+                onChange={(e) =>
+                  setEditingEvent({ ...editingEvent, tournamentFinish: e.target.value })
+                }
+                className="w-full border border-slate-300 rounded px-2.5 py-1.5"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Tournament Team Points</label>
+              <input
+                type="number"
+                step="0.5"
+                placeholder="e.g., 104.5"
+                value={editingEvent.tournamentTeamPts}
+                onChange={(e) =>
+                  setEditingEvent({ ...editingEvent, tournamentTeamPts: e.target.value })
+                }
+                className="w-full border border-slate-300 rounded px-2.5 py-1.5"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={() => setEditingEvent(null)}
+            className="px-3 py-1.5 rounded border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={savingEventEdit}
+            className="px-4 py-1.5 rounded bg-red-900 hover:bg-red-950 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+          >
+            {savingEventEdit ? 'Saving...' : 'Save Changes'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )}
           {/* EDIT SAVED BOUT MODAL */}
   {editingBout && (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
@@ -9790,9 +10098,25 @@ function MatchIngestionSection({
               ) : savedEventBouts.length > 0 ? (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
-                      Saved Dual Bouts for {activeDual?.name} ({savedEventBouts.length})
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-bold uppercase tracking-wider text-red-900">
+                        Saved Dual Bouts for {activeDual?.name} ({savedEventBouts.length})
+                      </h2>
+                      {activeDual?.teamScoreUs != null && activeDual?.teamScoreOpp != null && (
+                        <span className="text-[11px] font-extrabold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
+                          {activeDual.teamScoreUs}-{activeDual.teamScoreOpp}
+                        </span>
+                      )}
+                      {activeDual && (
+                        <button
+                          type="button"
+                          onClick={() => openEditEvent(activeDual)}
+                          className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-md cursor-pointer"
+                        >
+                          Edit Event / Score
+                        </button>
+                      )}
+                    </div>
                     {(() => {
                       const seen = new Set();
                       let dupCount = 0;
@@ -10294,9 +10618,28 @@ function MatchIngestionSection({
               ) : savedEventBouts.length > 0 ? (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-700">
-                      Manage Saved Tournament Bouts ({savedEventBouts.length})
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-700">
+                        Manage Saved Tournament Bouts ({savedEventBouts.length})
+                      </span>
+                      {activeComp?.tournamentFinish && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
+                          {activeComp.tournamentFinish}
+                          {activeComp.tournamentTeamPts != null
+                            ? ` (${activeComp.tournamentTeamPts} pts)`
+                            : ''}
+                        </span>
+                      )}
+                      {activeComp && (
+                        <button
+                          type="button"
+                          onClick={() => openEditEvent(activeComp)}
+                          className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-md cursor-pointer"
+                        >
+                          Edit Event / Team Finish
+                        </button>
+                      )}
+                    </div>
                     {(() => {
                       const seen = new Set();
                       let dupCount = 0;
@@ -10332,6 +10675,7 @@ function MatchIngestionSection({
                           <th className="py-2 px-2 text-center">R</th>
                           <th className="py-2 px-2 text-center">E</th>
                           <th className="py-2 px-2 text-center">NF</th>
+                          <th className="py-2 px-2 text-center">Place</th>
                           <th className="py-2 px-2 text-right">Edit</th>
                         </tr>
                       </thead>
@@ -10361,6 +10705,32 @@ function MatchIngestionSection({
                               <td className="py-2 px-2 text-center text-slate-700">{b.rv || 0}</td>
                               <td className="py-2 px-2 text-center text-slate-700">{b.esc || 0}</td>
                               <td className="py-2 px-2 text-center text-slate-700">{b.nf || 0}</td>
+                              <td className="py-2 px-2 text-center">
+                                <select
+                                  value={
+                                    b.placeFinish || inferPlacementFromRound(b.round, b.result) || ''
+                                  }
+                                  onChange={(e) =>
+                                    onUpdateAthletePlace?.(
+                                      activeComp?.id,
+                                      b.athleteId || '',
+                                      b.wrestlerName,
+                                      e.target.value
+                                    )
+                                  }
+                                  className="border border-slate-300 rounded px-1.5 py-0.5 text-[11px] font-bold bg-white text-slate-800 cursor-pointer"
+                                >
+                                  <option value="">—</option>
+                                  <option value="1st">1st</option>
+                                  <option value="2nd">2nd</option>
+                                  <option value="3rd">3rd</option>
+                                  <option value="4th">4th</option>
+                                  <option value="5th">5th</option>
+                                  <option value="6th">6th</option>
+                                  <option value="7th">7th</option>
+                                  <option value="8th">8th</option>
+                                </select>
+                              </td>
                               <td className="py-2 px-2 text-right whitespace-nowrap">
                                 <button 
                                   type="button" 
