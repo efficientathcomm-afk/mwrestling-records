@@ -1077,6 +1077,55 @@ function extractScoringTelemetry(lines) {
   return { td, rv, esc, nf };
 }
 
+function tokenizeTrackDualPairs(lines) {
+  // TrackWrestling Print Score Sheets render each period as a 2-row HTML table (row 0 = top wrestler,
+  // row 1 = bottom wrestler). When copy-pasted to plain text and joined with '\n', splitting on '\t'
+  // yields vertical segments that are flat streams of alternating (top, bot) cell pairs.
+  const joined = (lines || []).join('\n');
+  const usesPairFormat =
+    joined.includes('\t') || (lines || []).some((l) => l === ' ' || /^\s+$/.test(l));
+
+  const pairs = [];
+  if (usesPairFormat) {
+    const cols = joined.split('\t');
+    for (const col of cols) {
+      const sub = col.split('\n');
+      for (let i = 0; i < sub.length; i += 2) {
+        const topTokens = (sub[i] || '').trim().split(/\s+/).filter(Boolean);
+        const botTokens = (sub[i + 1] || '').trim().split(/\s+/).filter(Boolean);
+        if (topTokens.length || botTokens.length) {
+          pairs.push({ topTokens, botTokens });
+        }
+      }
+    }
+    return pairs;
+  }
+
+  // Fallback for synthetic space-aligned lines without tabs or whitespace-only row placeholders
+  for (const rawLine of lines || []) {
+    if (!rawLine || !rawLine.trim()) continue;
+    const hasLeadingIndent = /^\s+/.test(rawLine);
+    const segments = rawLine.trim().split(/\s{2,}/);
+    const topTokens = [];
+    const botTokens = [];
+    if (segments.length === 1) {
+      const toks = segments[0].trim().split(/\s+/).filter(Boolean);
+      if (hasLeadingIndent) botTokens.push(...toks);
+      else topTokens.push(...toks);
+    } else {
+      segments.forEach((seg, idx) => {
+        const toks = seg.trim().split(/\s+/).filter(Boolean);
+        if (idx % 2 === 0 && !hasLeadingIndent) topTokens.push(...toks);
+        else botTokens.push(...toks);
+      });
+    }
+    if (topTokens.length || botTokens.length) {
+      pairs.push({ topTokens, botTokens });
+    }
+  }
+  return pairs;
+}
+
 function parsePeriodByPeriodSequence(scoringLines, gettIsTop) {
   const periods = [
     { period: 1, us: [], opp: [] },
@@ -1086,53 +1135,17 @@ function parsePeriodByPeriodSequence(scoringLines, gettIsTop) {
   let currentPeriod = 1;
   let periodHasActions = false;
 
-  for (const rawLine of scoringLines) {
-    if (!rawLine || !rawLine.trim()) continue;
-
-    // Split on tab or 2+ spaces so left/top wrestler vs right/bottom wrestler actions separate cleanly
-    const hasLeadingIndent = /^\s+/.test(rawLine);
-    const segments = rawLine.includes('\t')
-      ? rawLine.split('\t')
-      : rawLine.trim().split(/\s{2,}/);
-
-    const leftTokens = [];
-    const rightTokens = [];
-
-    if (rawLine.includes('\t')) {
-      (segments[0] || '')
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean)
-        .forEach((t) => leftTokens.push(t));
-      segments
-        .slice(1)
-        .join(' ')
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean)
-        .forEach((t) => rightTokens.push(t));
-    } else if (segments.length === 1) {
-      const toks = segments[0].trim().split(/\s+/).filter(Boolean);
-      if (hasLeadingIndent) rightTokens.push(...toks);
-      else leftTokens.push(...toks);
-    } else {
-      segments.forEach((seg, idx) => {
-        const toks = seg.trim().split(/\s+/).filter(Boolean);
-        const isLeft = idx % 2 === 0 && !hasLeadingIndent;
-        if (isLeft) leftTokens.push(...toks);
-        else rightTokens.push(...toks);
-      });
-    }
-
-    const allLineTokens = [...leftTokens, ...rightTokens];
+  const pairs = tokenizeTrackDualPairs(scoringLines);
+  for (const { topTokens, botTokens } of pairs) {
+    const allLineTokens = [...topTokens, ...botTokens];
     const isChoiceMarker = allLineTokens.some((t) => /^(Bot|Top|Neu|Def)$/i.test(t));
     if (isChoiceMarker && periodHasActions && currentPeriod < 3) {
       currentPeriod++;
       periodHasActions = false;
     }
 
-    const usTokens = gettIsTop ? leftTokens : rightTokens;
-    const oppTokens = gettIsTop ? rightTokens : leftTokens;
+    const usTokens = gettIsTop ? topTokens : botTokens;
+    const oppTokens = gettIsTop ? botTokens : topTokens;
 
     if (usTokens.length || oppTokens.length) {
       periods[currentPeriod - 1].us.push(...usTokens);
@@ -1333,10 +1346,14 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
         botName = 'Forfeit';
       }
     } else {
-      const nonEmpty = bodyLines.map((l) => l.trim()).filter(Boolean);
-      topName = nonEmpty[0] || 'Unknown';
-      botName = nonEmpty[1] || 'Unknown';
-      scoringLines = bodyLines.slice(2);
+      const nonEmptyIndices = [];
+      bodyLines.forEach((l, i) => {
+        if (l.trim()) nonEmptyIndices.push(i);
+      });
+      topName = nonEmptyIndices.length > 0 ? bodyLines[nonEmptyIndices[0]].trim() : 'Unknown';
+      botName = nonEmptyIndices.length > 1 ? bodyLines[nonEmptyIndices[1]].trim() : 'Unknown';
+      scoringLines =
+        nonEmptyIndices.length > 1 ? bodyLines.slice(nonEmptyIndices[1] + 1) : [];
     }
 
     const ourName = gettIsTop ? topName : botName;
@@ -1344,11 +1361,18 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
     const ourTeamPts = gettIsTop ? topPts : botPts;
     const oppTeamPts = gettIsTop ? botPts : topPts;
 
+    const colTelemetry = extractDualColumnTelemetry(scoringLines);
+
     let outcome = 'W';
     if (ourTeamPts > oppTeamPts) outcome = 'W';
     else if (oppTeamPts > ourTeamPts) outcome = 'L';
-    else {
-      // Exhibition match (0-0 team points): infer winner from roster or TrackWrestling winner-first convention
+    else if (colTelemetry.top.pts !== colTelemetry.bot.pts) {
+      // Exhibition match (0-0 team points): use actual parsed match points first
+      const ourMatchPts = gettIsTop ? colTelemetry.top.pts : colTelemetry.bot.pts;
+      const oppMatchPts = gettIsTop ? colTelemetry.bot.pts : colTelemetry.top.pts;
+      outcome = ourMatchPts > oppMatchPts ? 'W' : 'L';
+    } else {
+      // Fallback if exhibition has equal/zero parsed points (e.g., fall with no scoring tokens)
       const topId = resolveAthleteIdentity(topName, allRoster);
       const botId = resolveAthleteIdentity(botName, allRoster);
       if (gettIsTop && botId.matchType !== 'new' && topId.matchType === 'new') {
@@ -1364,8 +1388,6 @@ function parseTrackDualScoreSheet(rawText, { allRoster = [], gettysburgSide = 'a
       totalUs += ourTeamPts;
       totalOpp += oppTeamPts;
     }
-
-    const colTelemetry = extractDualColumnTelemetry(scoringLines);
     const ourTelemetry = gettIsTop ? colTelemetry.top : colTelemetry.bot;
     const periodLog = parsePeriodByPeriodSequence(scoringLines, gettIsTop);
     const identity = resolveAthleteIdentity(ourName, allRoster);
@@ -1834,35 +1856,34 @@ function parsePlainTextDualBoxScore(rawText, { allRoster = [], opponentNameHint 
 // 2C. TRACKWRESTLING TOURNAMENT PRINT SCORE SHEET ENRICHMENT PARSER
 // ============================================================================
 function extractDualColumnTelemetry(lines) {
-  // TrackWrestling Print Score Sheets place top/left wrestler's actions at the start
-  // of a line and bottom/right wrestler's actions after a tab or multiple spaces.
-  const top = { td: 0, rv: 0, esc: 0, nf: 0 };
-  const bot = { td: 0, rv: 0, esc: 0, nf: 0 };
+  const top = { td: 0, rv: 0, esc: 0, nf: 0, pts: 0 };
+  const bot = { td: 0, rv: 0, esc: 0, nf: 0, pts: 0 };
 
-  for (const rawLine of lines) {
-    if (!rawLine || !rawLine.trim()) continue;
-    // Split line into left (top wrestler) vs right (bottom wrestler) segments when tab/wide gap exists
-    const segments = rawLine.split(/\t+|\s{2,}/);
-    const hasLeadingIndent = /^\s+/.test(rawLine);
-
-    segments.forEach((seg, idx) => {
-      const target =
-        segments.length === 1
-          ? hasLeadingIndent
-            ? bot
-            : top
-          : idx % 2 === 0 && !hasLeadingIndent
-          ? top
-          : bot;
-
-      const tokens = seg.trim().split(/\s+/);
+  const pairs = tokenizeTrackDualPairs(lines);
+  for (const { topTokens, botTokens } of pairs) {
+    for (const [target, tokens] of [
+      [top, topTokens],
+      [bot, botTokens]
+    ]) {
       for (const tok of tokens) {
-        if (/^Td\d+$/i.test(tok)) target.td++;
-        else if (/^R\d+$/i.test(tok)) target.rv++;
-        else if (/^E\d+$/i.test(tok)) target.esc++;
-        else if (/^N\d+$/i.test(tok)) target.nf++;
+        let m;
+        if ((m = tok.match(/^Td(\d+)$/i))) {
+          target.td++;
+          target.pts += Number(m[1]);
+        } else if ((m = tok.match(/^R(\d+)$/i))) {
+          target.rv++;
+          target.pts += Number(m[1]);
+        } else if ((m = tok.match(/^E(\d+)$/i))) {
+          target.esc++;
+          target.pts += Number(m[1]);
+        } else if ((m = tok.match(/^N(\d+)$/i))) {
+          target.nf++;
+          target.pts += Number(m[1]);
+        } else if ((m = tok.match(/^P(\d+)$/i))) {
+          target.pts += Number(m[1]);
+        }
       }
-    });
+    }
   }
 
   return { top, bot };
