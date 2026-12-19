@@ -4627,6 +4627,74 @@ ${exhibition
   const formattedDate = formatDisplayDateMDY(comp.date);
   const metaLine = [formattedDate, comp.venue].filter(Boolean).join(' • ');
 
+  const deductionNoteHtml =
+    dedUs > 0 || dedOpp > 0
+      ? `<div style="margin-top:8px;padding:7px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:4px;font-size:12px;font-weight:700;color:#92400e;">Team Point Deduction: ${[
+          dedUs > 0 ? `Gettysburg -${dedUs}` : '',
+          dedOpp > 0 ? `${oppName} -${dedOpp}` : ''
+        ]
+          .filter(Boolean)
+          .join(', ')}${
+          comp.teamDeductionNote ? ` (${escapeHtml(comp.teamDeductionNote)})` : ''
+        }</div>`
+      : '';
+
+  const scoreboardHtml = `<table style="width:100%;border-collapse:collapse;margin-bottom:10px;border:1px solid #cbd5e1;background:#ffffff;">
+    <tbody>
+      <tr>
+        <td style="width:42%;padding:14px 12px;text-align:center;vertical-align:middle;background:#f8fafc;">
+          ${leftTeam.logoHtml}
+          <div style="font-size:14px;font-weight:800;color:${leftTeam.color};">${escapeHtml(
+            leftTeam.name
+          )}</div>
+          <div style="font-size:28px;font-weight:900;color:${leftTeam.color};line-height:1.1;margin-top:2px;">${
+            leftTeam.score
+          }</div>
+        </td>
+        <td style="width:16%;padding:8px;text-align:center;vertical-align:middle;font-size:11px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;border-left:1px solid #e2e8f0;border-right:1px solid #e2e8f0;">
+          Final
+        </td>
+        <td style="width:42%;padding:14px 12px;text-align:center;vertical-align:middle;background:#f8fafc;">
+          ${rightTeam.logoHtml}
+          <div style="font-size:14px;font-weight:800;color:${rightTeam.color};">${escapeHtml(
+            rightTeam.name
+          )}</div>
+          <div style="font-size:28px;font-weight:900;color:${rightTeam.color};line-height:1.1;margin-top:2px;">${
+            rightTeam.score
+          }</div>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <div style="margin-bottom:10px;padding:7px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:4px;font-size:12px;color:#334155;">
+    <strong style="color:#0f172a;">Varsity Bouts:</strong> GC ${gcVarsityWins}-${gcVarsityLosses} &nbsp;&bull;&nbsp;
+    <strong style="color:#0f172a;">GC Bonus Wins:</strong> ${gcBonusWins} &nbsp;&bull;&nbsp;
+    <strong style="color:#0f172a;">GC Team Stats:</strong> ${gcTdTotal} TD &bull; ${gcRevTotal} Rev &bull; ${gcEscTotal} Esc &bull; ${gcNfTotal} NF
+  </div>`;
+
+  const varsityTableHtml =
+    varsity.length > 0
+      ? `<table style="width:100%;border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px;border:1px solid #cbd5e1;">
+    <thead>
+      <tr style="background:#1e293b;color:#ffffff;font-size:11px;text-transform:uppercase;">
+        <th style="padding:8px 6px;width:24px;"></th>
+        <th style="padding:8px 10px;text-align:left;width:54px;">Wt.</th>
+        <th style="padding:8px 10px;text-align:left;">Result</th>
+        <th style="padding:8px 10px;text-align:left;width:130px;">Decision</th>
+        <th style="padding:8px 10px;text-align:center;width:54px;">${escapeHtml(
+          leftTeam.code
+        )}</th>
+        <th style="padding:8px 10px;text-align:center;width:54px;">${escapeHtml(
+          rightTeam.code
+        )}</th>
+      </tr>
+    </thead>
+    <tbody>
+${varsityRowsHtml}
+    </tbody>
+  </table>`
+      : '';
+
   return `<div style="font-family:Arial,sans-serif;max-width:860px;">
   ${
     metaLine
@@ -4635,6 +4703,9 @@ ${exhibition
         )}</div>`
       : ''
   }
+${scoreboardHtml}
+${varsityTableHtml}
+${deductionNoteHtml}
   ${
     tbWinner
       ? `<div style="margin-top:6px;padding:6px 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;font-size:12px;font-weight:700;color:#1e3a8a;">* ${escapeHtml(
