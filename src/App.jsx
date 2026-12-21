@@ -495,6 +495,27 @@ function inferPlacementFromRound(roundName, result) {
   return '';
 }
 
+// Medical Forfeit (M FOR / M-FOR) only counts as a win for the opponent, never as a loss
+function isMedicalForfeitBout(b) {
+  const m = String(b?.method || '').trim().toUpperCase().replace(/\./g, '');
+  if (
+    m === 'M-FOR' ||
+    m === 'MFOR' ||
+    m === 'M FOR' ||
+    m === 'MFF' ||
+    m === 'MED FOR' ||
+    m === 'MEDFOR'
+  ) {
+    return true;
+  }
+  const sd = String(b?.scoreDetail || '').trim().toUpperCase().replace(/\./g, '');
+  return /^M[\s-]*FOR\b|^MFF\b|^MEDICAL\s+FORFEIT\b/.test(sd);
+}
+
+function isCountedLoss(b) {
+  return b?.result === 'L' && !isMedicalForfeitBout(b);
+}
+
 function parseFloScoreAndTime(rawResult, rawWinType) {
   const resText = String(rawResult || '').trim();
   const wt = String(rawWinType || '').trim().toUpperCase();
@@ -730,7 +751,7 @@ function parseFloWrestlingTournamentCsv(rawText, { targetSchool = 'Gettysburg', 
     const box = boxMap.get(key);
     box.bouts.push(b);
     if (b.result === 'W') box.wins++;
-    if (b.result === 'L') box.losses++;
+    if (isCountedLoss(b)) box.losses++;
     const place = b.placeFinish || inferPlacementFromRound(b.round, b.result);
     if (place) box.placeFinish = place;
   }
@@ -1026,7 +1047,7 @@ function parseTrackWrestlingTournamentSummary(rawText, { targetSchool = 'Gettysb
     const box = boxMap.get(key);
     box.bouts.push(b);
     if (b.result === 'W') box.wins++;
-    if (b.result === 'L') box.losses++;
+    if (isCountedLoss(b)) box.losses++;
     const place = b.placeFinish || inferPlacementFromRound(b.round, b.result);
     if (place) box.placeFinish = place;
   }
@@ -4276,7 +4297,7 @@ function buildEnhancedTournamentSidearmHtml(comp, eventBouts) {
         const entry = byAthlete.get(key);
         entry.bouts.push(b);
         if (b.result === 'W') entry.wins++;
-        if (b.result === 'L') entry.losses++;
+        if (isCountedLoss(b)) entry.losses++;
         const pl = b.placeFinish || inferPlacementFromRound(b.round, b.result);
         if (pl) entry.placeFinish = pl;
       }
@@ -4831,7 +4852,7 @@ function EventBoxScoresSection({
           const entry = athMap.get(key);
           entry.bouts.push(b);
           if (b.result === 'W') entry.wins++;
-          if (b.result === 'L') entry.losses++;
+          if (isCountedLoss(b)) entry.losses++;
           const pl = b.placeFinish || inferPlacementFromRound(b.round, b.result);
           if (pl) entry.placeFinish = pl;
         }
@@ -5808,7 +5829,7 @@ function SeasonCareerCompilerSection({
       rec.bouts.push(b);
 
       const isWin = b.result === 'W';
-      const isLoss = b.result === 'L';
+      const isLoss = isCountedLoss(b);
       const method = String(b.method || '').toUpperCase();
       const dur = b.durationSec != null && Number(b.durationSec) > 0 ? Number(b.durationSec) : null;
 
@@ -5938,7 +5959,7 @@ function SeasonCareerCompilerSection({
         } else if (m === 'TF') tf++;
         else if (m === 'MD') md++;
         else if (m === 'DEC') dec++;
-      } else if (b.result === 'L') {
+      } else if (isCountedLoss(b)) {
         losses++;
       }
       td += Number(b.td || 0);
@@ -5976,7 +5997,7 @@ function SeasonCareerCompilerSection({
     const eventRollups = relevantComps.map((c) => {
       const evBouts = scopedBouts.filter((b) => b.competitionId === c.id);
       const evW = evBouts.filter((b) => b.result === 'W').length;
-      const evL = evBouts.filter((b) => b.result === 'L').length;
+      const evL = evBouts.filter((b) => isCountedLoss(b)).length;
       const evBonus = evBouts.filter(
         (b) => b.result === 'W' && ['FALL', 'TF', 'MD'].includes(String(b.method || '').toUpperCase())
       ).length;
@@ -6127,7 +6148,7 @@ function SeasonCareerCompilerSection({
 
     const computeCurrentStreakLabel = (orderedBouts) => {
       const nonByes = (orderedBouts || []).filter(
-        (b) => b.result === 'W' || b.result === 'L'
+        (b) => b.result === 'W' || isCountedLoss(b)
       );
       if (!nonByes.length) return '—';
       const lastRes = nonByes[nonByes.length - 1].result;
@@ -6236,7 +6257,7 @@ function SeasonCareerCompilerSection({
       if (wt) {
         if (!rec.byWeight[wt]) rec.byWeight[wt] = { w: 0, l: 0 };
         if (b.result === 'W') rec.byWeight[wt].w++;
-        else if (b.result === 'L') rec.byWeight[wt].l++;
+        else if (isCountedLoss(b)) rec.byWeight[wt].l++;
       }
       const comp = compLookup.get(b.competitionId);
       const isConf = Boolean(comp?.isConference);
@@ -6270,7 +6291,7 @@ function SeasonCareerCompilerSection({
         } else if (method === 'TF') {
           rec.tf++;
         }
-      } else if (b.result === 'L') {
+      } else if (isCountedLoss(b)) {
         rec.losses++;
         if (b.eventType === 'dual') rec.dualL++;
         else rec.tourneyL++;
@@ -11024,7 +11045,7 @@ function RecordBookSection({
         if (m === 'FALL' || m === 'F' || m === 'PIN') g.falls++;
         else if (m === 'TF') g.tf++;
         else if (m === 'MD') g.md++;
-      } else if (b.result === 'L') {
+      } else if (isCountedLoss(b)) {
         g.losses++;
       }
       g.td += Number(b.td || 0);
@@ -11047,7 +11068,7 @@ function RecordBookSection({
             const endStr = formatDisplayDateMDY(b.date);
             streakSpan = curStart && endStr ? `${curStart} – ${endStr}` : '';
           }
-        } else if (b.result === 'L') {
+        } else if (isCountedLoss(b)) {
           curStreak = 0;
         }
       }
@@ -11184,7 +11205,7 @@ function RecordBookSection({
         if (m === 'FALL' || m === 'F' || m === 'PIN') falls++;
         else if (m === 'TF') tf++;
         else if (m === 'MD') md++;
-      } else if (b.result === 'L') {
+      } else if (isCountedLoss(b)) {
         l++;
       }
       td += Number(b.td || 0);
@@ -11552,7 +11573,7 @@ function RecordBookSection({
                 athletesWithBouts.map((a) => {
                   const selected = activeHistoryAthlete?.id === a.id;
                   const wins = a.bouts.filter((b) => b.result === 'W').length;
-                  const losses = a.bouts.filter((b) => b.result === 'L').length;
+                  const losses = a.bouts.filter((b) => isCountedLoss(b)).length;
                   return (
                     <button
                       key={a.id}
