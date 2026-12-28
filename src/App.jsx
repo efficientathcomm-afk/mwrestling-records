@@ -3545,21 +3545,31 @@ export default function App() {
       nextAthleteId = identity.athlete?.id || slugifyId('wrestler', nextWrestlerName);
     }
 
-    // Re-parse scoreDetail & sync winnerScore/loserScore/durationSec so Box Scores & HTML stay accurate
+    // Re-parse scoreDetail & sync winnerScore/loserScore/durationSec both ways so Box Scores & HTML stay accurate
     let nextScoreDetail = String(updatedFields.scoreDetail ?? target.scoreDetail ?? '').trim();
+    const prevDurationSec = target.durationSec ?? null;
+    let nextDurationSec =
+      updatedFields.durationSec !== undefined ? updatedFields.durationSec : prevDurationSec;
     const methodChanged = nextMethod !== prevMethod;
+    const durationChanged = (nextDurationSec ?? null) !== prevDurationSec;
     const scoreDetailUnchanged =
       nextScoreDetail === String(target.scoreDetail ?? '').trim();
-    const timeStr = formatDuration(
-      updatedFields.durationSec !== undefined ? updatedFields.durationSec : target.durationSec
-    );
 
+    // If user typed a time directly into Score Detail without editing Time (m:ss), sync durationSec from Score Detail
+    if (!scoreDetailUnchanged && !durationChanged) {
+      const sdTimeMatch = nextScoreDetail.match(/(\d{1,2}:\d{2})/);
+      if (sdTimeMatch) {
+        nextDurationSec = parseTimeToSec(sdTimeMatch[1]);
+      }
+    }
+
+    const timeStr = formatDuration(nextDurationSec);
     const scoreMatch = nextScoreDetail.match(/(\d+)\s*-\s*(\d+)/);
     const hasNumericScore = Boolean(scoreMatch);
     let nextWinnerScore = hasNumericScore ? Number(scoreMatch[1]) : null;
     let nextLoserScore = hasNumericScore ? Number(scoreMatch[2]) : null;
 
-    if (methodChanged && scoreDetailUnchanged) {
+    if ((methodChanged || durationChanged) && scoreDetailUnchanged) {
       if (nextMethod === 'M-FOR') {
         nextScoreDetail = 'M FOR';
         nextWinnerScore = null;
@@ -3603,6 +3613,7 @@ export default function App() {
       result: nextResult,
       method: nextMethod,
       scoreDetail: nextScoreDetail,
+      durationSec: nextDurationSec,
       winnerScore: nextWinnerScore,
       loserScore: nextLoserScore,
       round: isDual
