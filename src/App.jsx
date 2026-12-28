@@ -498,15 +498,15 @@ function inferPlacementFromRound(roundName, result) {
 // Medical Forfeit (M FOR / M-FOR) only counts as a win for the opponent, never as a loss
 function isMedicalForfeitBout(b) {
   const m = String(b?.method || '').trim().toUpperCase().replace(/\./g, '');
-  if (
-    m === 'M-FOR' ||
-    m === 'MFOR' ||
-    m === 'M FOR' ||
-    m === 'MFF' ||
-    m === 'MED FOR' ||
-    m === 'MEDFOR'
-  ) {
-    return true;
+  if (m) {
+    return (
+      m === 'M-FOR' ||
+      m === 'MFOR' ||
+      m === 'M FOR' ||
+      m === 'MFF' ||
+      m === 'MED FOR' ||
+      m === 'MEDFOR'
+    );
   }
   const sd = String(b?.scoreDetail || '').trim().toUpperCase().replace(/\./g, '');
   return /^M[\s-]*FOR\b|^MFF\b|^MEDICAL\s+FORFEIT\b/.test(sd);
@@ -3528,15 +3528,83 @@ export default function App() {
     const isDual = target.eventType === 'dual';
     const nextExh = isDual ? Boolean(updatedFields.isExhibition) : Boolean(target.isExhibition);
     const nextResult = updatedFields.result || target.result;
-    const nextMethod = String(updatedFields.method || target.method || 'DEC').toUpperCase();
+    const prevMethod = String(target.method || 'DEC').toUpperCase();
+    const nextMethod = String(updatedFields.method || prevMethod).toUpperCase();
     const pts = isDual && !nextExh && nextResult !== 'BYE' ? getDualTeamPointsForMethod(nextMethod) : 0;
 
-    const updatedBout = {
+    // Re-resolve athleteId if the wrestler name was edited
+    const nextNameRaw = String(updatedFields.wrestlerName ?? target.wrestlerName ?? '').trim();
+    let nextWrestlerName = nextNameRaw || target.wrestlerName;
+    let nextAthleteId = target.athleteId;
+    if (
+      nextNameRaw &&
+      nextNameRaw.toLowerCase() !== String(target.wrestlerName || '').trim().toLowerCase()
+    ) {
+      const identity = resolveAthleteIdentity(nextNameRaw, roster);
+      nextWrestlerName = identity.athlete?.name || nextNameRaw;
+      nextAthleteId = identity.athlete?.id || slugifyId('wrestler', nextWrestlerName);
+    }
+
+    // Re-parse scoreDetail & sync winnerScore/loserScore/durationSec so Box Scores & HTML stay accurate
+    let nextScoreDetail = String(updatedFields.scoreDetail ?? target.scoreDetail ?? '').trim();
+    const methodChanged = nextMethod !== prevMethod;
+    const scoreDetailUnchanged =
+      nextScoreDetail === String(target.scoreDetail ?? '').trim();
+    const timeStr = formatDuration(
+      updatedFields.durationSec !== undefined ? updatedFields.durationSec : target.durationSec
+    );
+
+    const scoreMatch = nextScoreDetail.match(/(\d+)\s*-\s*(\d+)/);
+    const hasNumericScore = Boolean(scoreMatch);
+    let nextWinnerScore = hasNumericScore ? Number(scoreMatch[1]) : null;
+    let nextLoserScore = hasNumericScore ? Number(scoreMatch[2]) : null;
+
+    if (methodChanged && scoreDetailUnchanged) {
+      if (nextMethod === 'M-FOR') {
+        nextScoreDetail = 'M FOR';
+        nextWinnerScore = null;
+        nextLoserScore = null;
+      } else if (nextMethod === 'FOR') {
+        nextScoreDetail = 'FOR';
+        nextWinnerScore = null;
+        nextLoserScore = null;
+      } else if (nextMethod === 'DQ') {
+        nextScoreDetail = 'DQ';
+        nextWinnerScore = null;
+        nextLoserScore = null;
+      } else if (nextMethod === 'BYE') {
+        nextScoreDetail = 'Bye';
+        nextWinnerScore = null;
+        nextLoserScore = null;
+      } else if (nextMethod === 'FALL') {
+        nextScoreDetail = timeStr ? `FALL ${timeStr}` : 'FALL';
+        nextWinnerScore = null;
+        nextLoserScore = null;
+      } else if (nextMethod === 'DEF' || nextMethod === 'INJ') {
+        nextScoreDetail = timeStr ? `${nextMethod} ${timeStr}` : nextMethod;
+        nextWinnerScore = null;
+        nextLoserScore = null;
+      } else if (['DEC', 'MD', 'TF'].includes(nextMethod)) {
+        const pair = hasNumericScore ? `${scoreMatch[1]}-${scoreMatch[2]}` : '';
+        const tail = nextMethod === 'TF' && timeStr ? ` ${timeStr}` : '';
+        nextScoreDetail = pair ? `${nextMethod} ${pair}${tail}` : nextMethod;
+      }
+    } else if (!hasNumericScore && ['FALL', 'FOR', 'M-FOR', 'DEF', 'INJ', 'DQ', 'BYE'].includes(nextMethod)) {
+      nextWinnerScore = null;
+      nextLoserScore = null;
+    }
+
+    const updatedBoutRaw = {
       ...target,
       ...updatedFields,
+      wrestlerName: nextWrestlerName,
+      athleteId: nextAthleteId,
       isExhibition: nextExh,
       result: nextResult,
       method: nextMethod,
+      scoreDetail: nextScoreDetail,
+      winnerScore: nextWinnerScore,
+      loserScore: nextLoserScore,
       round: isDual
         ? nextExh
           ? 'Extra Match (Exh.)'
@@ -3549,6 +3617,11 @@ export default function App() {
       esc: Number(updatedFields.esc) || 0,
       nf: Number(updatedFields.nf) || 0
     };
+
+    // Firestore rejects undefined field values
+    const updatedBout = Object.fromEntries(
+      Object.entries(updatedBoutRaw).filter(([, v]) => v !== undefined)
+    );
 
     const nextBouts = bouts.map((b) => (b.id === updatedBout.id ? updatedBout : b));
     const batch = writeBatch(db);
@@ -9033,9 +9106,9 @@ function MatchIngestionSection({
 
   async function handleSaveEditedBout(e) {
     e.preventDefault();
-    if (!editingBout) return;
+    if (!editingBout || !onUpdateBout) return;
     const durationSec = editDurationInput.trim() ? parseTimeToSec(editDurationInput.trim()) : null;
-    await onUpdateBout?.({
+    await onUpdateBout({
       ...editingBout,
       durationSec
     });
