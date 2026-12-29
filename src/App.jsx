@@ -331,6 +331,23 @@ function readLocalJson(key, fallback) {
   }
 }
 
+function safeSetLocalJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (err) {
+    console.warn(`[mwrest] Skipping localStorage cache for "${key}":`, err?.name || err);
+    if (key === LS_KEYS.bouts) {
+      try {
+        localStorage.removeItem(LS_KEYS.bouts);
+      } catch {
+        // Ignore secondary storage errors
+      }
+    }
+    return false;
+  }
+}
+
 function downloadTextFile(filename, content, mimeType = 'text/plain;charset=utf-8;') {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -2375,11 +2392,11 @@ export default function App() {
         `Connected to mwrest-records (${loadedRoster.length} athletes, ${loadedComps.length} events, ${loadedBouts.length} bouts)`
       );
 
-      localStorage.setItem(LS_KEYS.seasons, JSON.stringify(loadedSeasons));
-      localStorage.setItem(LS_KEYS.roster, JSON.stringify(loadedRoster));
-      localStorage.setItem(LS_KEYS.comps, JSON.stringify(loadedComps));
-      localStorage.setItem(LS_KEYS.events, JSON.stringify(loadedEvents));
-      localStorage.setItem(LS_KEYS.bouts, JSON.stringify(loadedBouts));
+      safeSetLocalJson(LS_KEYS.seasons, loadedSeasons);
+      safeSetLocalJson(LS_KEYS.roster, loadedRoster);
+      safeSetLocalJson(LS_KEYS.comps, loadedComps);
+      safeSetLocalJson(LS_KEYS.events, loadedEvents);
+      safeSetLocalJson(LS_KEYS.bouts, loadedBouts);
     } catch (err) {
       console.error('[mwrest] Firebase sync error:', err);
       setCloudStatus('error');
@@ -2488,7 +2505,7 @@ export default function App() {
     };
     const next = [...roster.filter((r) => r.id !== id), payload];
     setRoster(next);
-    localStorage.setItem(LS_KEYS.roster, JSON.stringify(next));
+    safeSetLocalJson(LS_KEYS.roster, next);
     try {
       await setDoc(doc(db, ROSTER_COLLECTION, id), payload, { merge: true });
       setCloudStatus('synced');
@@ -2549,7 +2566,7 @@ export default function App() {
 
     const nextRoster = Array.from(map.values());
     setRoster(nextRoster);
-    localStorage.setItem(LS_KEYS.roster, JSON.stringify(nextRoster));
+    safeSetLocalJson(LS_KEYS.roster, nextRoster);
 
     try {
       await batch.commit();
@@ -2591,7 +2608,7 @@ export default function App() {
 
     const nextRoster = Array.from(map.values());
     setRoster(nextRoster);
-    localStorage.setItem(LS_KEYS.roster, JSON.stringify(nextRoster));
+    safeSetLocalJson(LS_KEYS.roster, nextRoster);
 
     try {
       await batch.commit();
@@ -2632,7 +2649,7 @@ export default function App() {
 
     const nextRoster = [...roster.filter((a) => a.id !== primaryId && a.id !== duplicateId), merged];
     setRoster(nextRoster);
-    localStorage.setItem(LS_KEYS.roster, JSON.stringify(nextRoster));
+    safeSetLocalJson(LS_KEYS.roster, nextRoster);
 
     try {
       const batch = writeBatch(db);
@@ -2650,7 +2667,7 @@ export default function App() {
   async function deleteRosterItem(id) {
     const next = roster.filter((r) => r.id !== id);
     setRoster(next);
-    localStorage.setItem(LS_KEYS.roster, JSON.stringify(next));
+    safeSetLocalJson(LS_KEYS.roster, next);
     try {
       await deleteDoc(doc(db, ROSTER_COLLECTION, id));
     } catch (err) {
@@ -2673,7 +2690,7 @@ export default function App() {
         String(a.title || '').localeCompare(String(b.title || ''))
       );
       setEventSeries(nextSeriesList);
-      localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeriesList));
+      safeSetLocalJson(LS_KEYS.events, nextSeriesList);
       await setDoc(doc(db, EVENTS_COLLECTION, id), created, { merge: true });
       return created;
     }
@@ -2687,7 +2704,7 @@ export default function App() {
         const updatedSeries = { ...existing, aliases: updatedAliases };
         const nextSeriesList = [...eventSeries.filter((s) => s.id !== existing.id), updatedSeries];
         setEventSeries(nextSeriesList);
-        localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeriesList));
+        safeSetLocalJson(LS_KEYS.events, nextSeriesList);
         await setDoc(doc(db, EVENTS_COLLECTION, existing.id), updatedSeries, { merge: true });
         return updatedSeries;
       }
@@ -2707,7 +2724,7 @@ export default function App() {
       String(a.title || '').localeCompare(String(b.title || ''))
     );
     setEventSeries(nextSeriesList);
-    localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeriesList));
+    safeSetLocalJson(LS_KEYS.events, nextSeriesList);
     await setDoc(doc(db, EVENTS_COLLECTION, id), created, { merge: true });
     return created;
   }
@@ -2741,7 +2758,7 @@ export default function App() {
       compareEventsChronological
     );
     setCompetitions(next);
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(next));
+    safeSetLocalJson(LS_KEYS.comps, next);
     try {
       await setDoc(doc(db, COMP_COLLECTION, id), payload, { merge: true });
       setCloudStatus('synced');
@@ -2796,8 +2813,8 @@ export default function App() {
 
     setCompetitions(nextComps);
     setBouts(nextBouts);
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    safeSetLocalJson(LS_KEYS.comps, nextComps);
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
 
     try {
       await batch.commit();
@@ -2909,8 +2926,8 @@ export default function App() {
 
     setEventSeries(nextSeries);
     setCompetitions(nextComps);
-    localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeries));
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    safeSetLocalJson(LS_KEYS.events, nextSeries);
+    safeSetLocalJson(LS_KEYS.comps, nextComps);
 
     try {
       await batch.commit();
@@ -2955,8 +2972,8 @@ export default function App() {
 
     setEventSeries(nextSeries);
     setCompetitions(updatedComps);
-    localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeries));
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(updatedComps));
+    safeSetLocalJson(LS_KEYS.events, nextSeries);
+    safeSetLocalJson(LS_KEYS.comps, updatedComps);
 
     try {
       await batch.commit();
@@ -2970,7 +2987,7 @@ export default function App() {
   async function deleteCompetitionItem(id) {
     const next = competitions.filter((c) => c.id !== id);
     setCompetitions(next);
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(next));
+    safeSetLocalJson(LS_KEYS.comps, next);
     try {
       await deleteDoc(doc(db, COMP_COLLECTION, id));
     } catch (err) {
@@ -2992,7 +3009,7 @@ export default function App() {
       (b.seasonId || '').localeCompare(a.seasonId || '')
     );
     setSeasons(next);
-    localStorage.setItem(LS_KEYS.seasons, JSON.stringify(next));
+    safeSetLocalJson(LS_KEYS.seasons, next);
     try {
       await setDoc(doc(db, SEASONS_COLLECTION, id), payload, { merge: true });
       setCloudStatus('synced');
@@ -3077,8 +3094,8 @@ export default function App() {
 
     setBouts(nextBouts);
     setCompetitions(nextComps);
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
+    safeSetLocalJson(LS_KEYS.comps, nextComps);
 
     try {
       await batch.commit();
@@ -3121,7 +3138,7 @@ export default function App() {
 
     const nextBouts = bouts.map((b) => updatedMap.get(b.id) || b);
     setBouts(nextBouts);
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
 
     try {
       await batch.commit();
@@ -3221,8 +3238,8 @@ export default function App() {
 
     setBouts(nextBouts);
     setCompetitions(nextComps);
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
+    safeSetLocalJson(LS_KEYS.comps, nextComps);
 
     try {
       await batch.commit();
@@ -3394,11 +3411,11 @@ export default function App() {
     setEventSeries(nextSeries);
     setCompetitions(nextComps);
     setBouts(nextBouts);
-    localStorage.setItem(LS_KEYS.seasons, JSON.stringify(nextSeasons));
-    localStorage.setItem(LS_KEYS.roster, JSON.stringify(nextRoster));
-    localStorage.setItem(LS_KEYS.events, JSON.stringify(nextSeries));
-    localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    safeSetLocalJson(LS_KEYS.seasons, nextSeasons);
+    safeSetLocalJson(LS_KEYS.roster, nextRoster);
+    safeSetLocalJson(LS_KEYS.events, nextSeries);
+    safeSetLocalJson(LS_KEYS.comps, nextComps);
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
 
     try {
       const CHUNK = 400;
@@ -3467,13 +3484,13 @@ export default function App() {
     const updatedComp = await recalculateAndSaveDualScore(comp, compBouts, batch);
 
     setBouts(nextBouts);
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
     if (updatedComp) {
       const nextComps = [...competitions.filter((c) => c.id !== updatedComp.id), updatedComp].sort(
         compareEventsChronological
       );
       setCompetitions(nextComps);
-      localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+      safeSetLocalJson(LS_KEYS.comps, nextComps);
     }
 
     try {
@@ -3501,13 +3518,13 @@ export default function App() {
     const updatedComp = await recalculateAndSaveDualScore(comp, compBouts, batch);
 
     setBouts(nextBouts);
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
     if (updatedComp) {
       const nextComps = [...competitions.filter((c) => c.id !== updatedComp.id), updatedComp].sort(
         compareEventsChronological
       );
       setCompetitions(nextComps);
-      localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+      safeSetLocalJson(LS_KEYS.comps, nextComps);
     }
 
     try {
@@ -3643,13 +3660,13 @@ export default function App() {
     const updatedComp = await recalculateAndSaveDualScore(comp, compBouts, batch);
 
     setBouts(nextBouts);
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
     if (updatedComp) {
       const nextComps = [...competitions.filter((c) => c.id !== updatedComp.id), updatedComp].sort(
         compareEventsChronological
       );
       setCompetitions(nextComps);
-      localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+      safeSetLocalJson(LS_KEYS.comps, nextComps);
     }
 
     try {
@@ -3686,7 +3703,7 @@ export default function App() {
     });
 
     setBouts(nextBouts);
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
 
     try {
       await batch.commit();
@@ -3732,13 +3749,13 @@ export default function App() {
     const updatedComp = await recalculateAndSaveDualScore(comp, remainingForComp, batch);
 
     setBouts(nextBouts);
-    localStorage.setItem(LS_KEYS.bouts, JSON.stringify(nextBouts));
+    safeSetLocalJson(LS_KEYS.bouts, nextBouts);
     if (updatedComp) {
       const nextComps = [...competitions.filter((c) => c.id !== updatedComp.id), updatedComp].sort(
         compareEventsChronological
       );
       setCompetitions(nextComps);
-      localStorage.setItem(LS_KEYS.comps, JSON.stringify(nextComps));
+      safeSetLocalJson(LS_KEYS.comps, nextComps);
     }
 
     try {
